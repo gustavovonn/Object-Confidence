@@ -10,3 +10,6 @@
 [submodule "libs/hungarian-algorithm-cpp"]
 	path = libs/hungarian-algorithm-cpp
 	url = https://github.com/mcximing/hungarian-algorithm-cpp.git
+[submodule "libs/geographiclib"]
+	path = libs/geographiclib
+	url = https://github.com/geographiclib/geographiclib.git

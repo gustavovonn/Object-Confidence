@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Calibration of the predictive check bound (EngineParams::maxPosDev) on the honest residuals of a calibration run,
-as paper 1 calibrated d_max: a high quantile of the residual of honest reports to the projected track.
+"""Calibration of the predictive check bound (Traits<Checker>::Predictive::MAX_POS_DEV) on the honest residuals of a
+calibration run, as paper 1 calibrated d_max: a high quantile of the residual of honest reports to the projected
+track.
 
-Usage: [BUILD=build] calib_maxposdev.py [calibration ground truth dir]
-Default: the validation window (common.validation_gt, veremi-val); the test window is refused (common.calibration_dir). Prints and writes results/calibration/<ground truth name>/maxposdev.md.
+Usage: [BUILD=build] calibration.py [calibration ground truth dir]
+Default: the validation window (common.validation_gt, veremi-val); the test window is refused (common.calibration_dir). Prints and writes results/<dataset>/default-errors/calibration.md.
 
-The Honest subset is made in the standard condition of scripts/veremi_eval.py (VeReMi sensor errors,
+The Honest subset is made in the standard condition of scripts/eval_detection_veremi.py (VeReMi sensor errors,
 --meas-noise VEREMI_JITTER) and replayed with Kalman, object confidence and the predictive check off
 (--no-predictive), so the bound being calibrated does not shape the tracks its residuals are measured on.
 Residual: distance of each honest report compared with a track (fused or rejected) to that track projected to its
-time. Written, no value chosen here (the quantile is fixed in include/MechanismConstants.h with its reason):
+time. Written, no value chosen here (the quantile is fixed in include/Traits.h with its reason):
   every quantile from p99 up (p99.0 ... p99.9, p99.95, p99.99, max), with the vectors above it per origin;
   p99 and p99.9 per band of v * |dt| (track speed times the time since the track's latest update), paper 1's
   dynamic term: flat bands support a static bound.
@@ -18,10 +19,10 @@ One process at a time, at the lowest CPU and I/O priority; the records are delet
 import math
 import subprocess
 import sys
-from pathlib import Path
 
-import veremi_eval
-from common import ROOT, calibration_dir, engine_constant, receptions, receptions_dir, run, setup, stream
+import eval_detection_veremi
+from common import (DEFAULT_ERRORS, calibration_dir, dataset_name, engine_constant, receptions, results_dir,
+                    run, setup, stream)
 
 QUANTILES = [99.0 + 0.1 * i for i in range(10)] + [99.95, 99.99, 100.0]
 BANDS = [(0.0, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, 10.0), (10.0, math.inf)]  # v * |dt| [m]
@@ -37,11 +38,11 @@ def residuals(path):
     out, last = [], {}  # last: track -> time of its state after the previous vector on it
     for r in stream(path):
         track = (r["receiver"], r["trackId"])
-        if r["outcome"] in ("fused", "rejected") and r["attackType"] == "0" and track in last:
+        if r["outcome"] in ("accepted", "rejected") and r["attackType"] == "0" and track in last:
             t_state = last[track]
             v = float(r["vhat"]) if r["vhat"] not in ("", "nan") else math.nan
             out.append((float(r["residual"]), r["origin"], v * abs(float(r["t"]) - t_state)))
-        if r["outcome"] in ("started", "fused", "rejected") and r["stateT"] not in ("", "nan"):
+        if r["outcome"] in ("started", "accepted", "rejected") and r["stateT"] not in ("", "nan"):
             last[track] = float(r["stateT"])
     return out
 
@@ -52,24 +53,21 @@ def main():
         sys.exit(__doc__)
     gt = calibration_dir(args)
     if not gt.is_dir():
-        sys.exit(f"missing calibration ground truth {gt}: simulate it with the generator (scripts/run.sh -c veremi-val)")
-    out = ROOT / "results" / "calibration" / gt.name
+        sys.exit(f"missing calibration ground truth {gt}: simulate it with the generator (run.sh -c veremi-val)")
+    out = results_dir(gt, DEFAULT_ERRORS)
     out.mkdir(parents=True, exist_ok=True)
     replay = setup()
 
-    rec = receptions_dir("calibration", gt)
-    rec.mkdir(parents=True, exist_ok=True)
-    receptions(gt, "Honest", rec, sensor_errors=True)
-    flat, records = rec / "Honest.csv", out / "records.csv"
-    run([replay, flat, records, "--no-predictive", "--state", *veremi_eval.STANDARD], stdout=subprocess.DEVNULL)
-    flat.unlink()
+    subset, records = receptions(gt, "Honest", DEFAULT_ERRORS), out / "records.csv"
+    run([replay, subset, records, "--no-predictive", "--state", *eval_detection_veremi.STANDARD],
+        stdout=subprocess.DEVNULL)
     rows = residuals(records)
     records.unlink()
 
-    current = engine_constant("DEFAULT_MAX_POS_DEV")
+    current = engine_constant("MAX_POS_DEV")
     ordered = sorted(r for r, _, _ in rows)
-    lines = [f"# Predictive bound calibration: {gt.name}, Honest, VeReMi sensor errors, Kalman, predictive check off",
-             "", f"{len(ordered)} honest reports compared with a track. Current DEFAULT_MAX_POS_DEV: {current} m "
+    lines = [f"# Predictive bound calibration: {dataset_name(gt)}, Honest, VeReMi sensor errors, Kalman, predictive check off",
+             "", f"{len(ordered)} honest reports compared with a track. Current MAX_POS_DEV: {current} m "
              f"({100 * sum(r > current for r in ordered) / len(ordered):.3f} % of them above it).", "",
              "## Quantiles from p99", "",
              "| Quantile | Residual [m] | Above it: all | CAM | CPM |", "|---|---|---|---|---|"]
@@ -84,7 +82,7 @@ def main():
         if band:
             lines.append(f"| {low:g}-{high:g} | {len(band)} | {quantile(band, 99):.3f} | {quantile(band, 99.9):.3f} |")
     text = "\n".join(lines) + "\n"
-    (out / "maxposdev.md").write_text(text)
+    (out / "calibration.md").write_text(text)
     print(text)
 
 

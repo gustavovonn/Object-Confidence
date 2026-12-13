@@ -2,25 +2,25 @@
 """Detection on Honest and the 8 VeReMi Extension subsets, with the VeReMi Extension sensor errors: one variant,
 per confidence mode.
 
-Usage: [BUILD=build] [KEEP_RECEPTIONS=1] veremi_eval.py [ground truth dir] [--variant kalman|no-kalman]
-                                                         [--confidence <modes>]
+Usage: [BUILD=build] eval_detection_veremi.py [ground truth dir] [--variant kalman-ctra|windowed-ctra]
+                                            [--confidence <modes>]
   <modes>  comma-separated, of object, author, author-kind (replay --confidence); default: object
-Default ground truth: the test window (common.default_gt, veremi-test); default variant: kalman.
+Default ground truth: the test window (common.default_gt, veremi-test); default variant: kalman-ctra.
 
-Each subset is made and flattened (common.receptions) with the generator's sensor errors kept
-(VeReMi Extension Sec. IV-B, libs/Artery-Dataset-Generator/scripts/inject_faults.py), replayed once
+Each subset is made (common.receptions) with the generator's sensor errors kept
+(VeReMi Extension Sec. IV-B, libs/dataset-generator/scripts/inject_profiles.py), replayed once
 with the variant's flags and --meas-noise VEREMI_JITTER, once for every mode (the replay records the track's, the
-author's and the author and kind's confidence; each mode combines them, common.with_paradigm), and its receptions deleted (kept with
-KEEP_RECEPTIONS=1, in data/receptions/veremi-eval-<ground truth name>/, for vf2-setup/); then each
-mode's run is scored.
+author's and the author and kind's confidence; each mode combines them, common.with_paradigm); the subset stays in
+data/<dataset>/subsets/<fault>-default-errors/. Then each mode's run is scored.
 One process at a time, at the lowest CPU and I/O priority.
 
-Writes results/veremi-eval-<ground truth name>/<variant>-<confidence>/ (laid out as results/<run>/):
+Writes results/<dataset>/default-errors/eval-detection-veremi/<variant>-<confidence>/ (laid out as a run):
   <subset>/records.csv.gz   link to <variant>-records/<subset>/records.csv.gz, the subset's one build/replay
   table.md               detection_table(): F1, FPR, accuracy, precision, recall per subset (common.metrics), over
                          all vectors, CAMs and CPM objects; Honest first, out of the total over the fault subsets
   fate.md                fate_table(): where the faulty vectors go, and the share of each fate flagged
-  association.md         association_eval.table(): purity, mixed tracks, tracks per object, honest rejections
+and results/<dataset>/default-errors/eval-association/<variant>.md: eval_association.table() of the shared replay
+(purity, mixed tracks, tracks per object, honest rejections), the same for every mode
   roc.md, roc.png        roc_table(): ROC per fault subset over every threshold (all vectors; CAMs, the scope of
                          the speed faults), its AUC, the mean recall at FPR <= 1 % and the operating point
 
@@ -38,21 +38,20 @@ flagged: honest observers of the same object keep a track's confidence up when t
 import csv
 import math
 import multiprocessing
-import os
 import subprocess
 import sys
 from pathlib import Path
 from collections import Counter, defaultdict
 
-import association_eval
-import kalman_eval
+import eval_association
+import verification_kalman
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
-from common import (JOBS, RETIRE_AFTER, ROOT, SUBSETS, THRESHOLD, compress, counts, ground_truth_dir, load, metrics,
-                    open_records, option, receptions, receptions_dir, records_path, run, setup, stream,
-                    wait_for_memory)
+from common import (DEFAULT_ERRORS, JOBS, RETIRE_AFTER, SUBSETS, THRESHOLD, compress, counts, ground_truth_dir,
+                    load, metrics, open_records, option, receptions, records_path, results_dir, run,
+                    setup, stream, wait_for_memory)
 
-FLAGS = dict(kalman_eval.VARIANTS)
+FLAGS = dict(verification_kalman.VARIANTS)
 CONFIDENCE = ["object", "author", "author-kind"]  # replay --confidence
 
 # White part of the VeReMi position error, the UKF's measurement noise [m]. Per vehicle and axis, a bias
@@ -65,7 +64,7 @@ STANDARD = ["--meas-noise", f"{VEREMI_JITTER:.4f}"]
 
 
 def out_dir(gt, variant, confidence):
-    return ROOT / "results" / f"veremi-eval-{gt.name}" / f"{variant}-{confidence}"
+    return results_dir(gt, DEFAULT_ERRORS) / "eval-detection-veremi" / f"{variant}-{confidence}"
 
 
 FATES = ["1 right, rejected", "2 right, accepted", "3 wrong track", "4 ghost track", "dropped"]
@@ -77,7 +76,7 @@ def owners(path):
     honest = defaultdict(Counter)
     with open_records(path) as f:
         for r in csv.DictReader(f):
-            if r["attackType"] == "0" and r["outcome"] in ("fused", "started"):
+            if r["attackType"] == "0" and r["outcome"] in ("accepted", "started"):
                 honest[(r["receiver"], r["trackId"])][r["trueStation"]] += 1
     return honest
 
@@ -108,7 +107,7 @@ def fates(path, paradigm=None):
                 band = "0" if n == 0 else "1-2" if n <= 2 else "3+"
                 diluted[band][0] += flag
                 diluted[band][1] += 1
-        if r["outcome"] in ("fused", "started"):
+        if r["outcome"] in ("accepted", "started"):
             last[track][source] = t
     return count, flagged, diluted
 
@@ -299,22 +298,19 @@ def roc_figure(curves, path, title):
 def evaluate(gt, variant, modes):
     """Replays the 9 subsets per mode and scores them; returns {mode: (detection counts, fates, ROC areas)}, as
     detection_table(), fate_table() and roc_table() return them."""
-    rec = receptions_dir("veremi-eval", gt)
-    rec.mkdir(parents=True, exist_ok=True)
     replay = setup()
 
     def prepare(subset):
-        """Made, flattened, replayed once and linked into every mode's dir; the subsets are independent, JOBS at
-        a time (each worker's heavy work is in its own processes: injection, flatten, replay)."""
+        """Made, replayed once and linked into every mode's dir; the subsets are independent, JOBS at a time
+        (each worker's heavy work is in its own processes: injection, replay)."""
         wait_for_memory()
         print(f"{subset}: start", flush=True)
-        receptions(gt, subset, rec, sensor_errors=True)
-        flat = rec / f"{subset}.csv"
+        run_dir = receptions(gt, subset, DEFAULT_ERRORS)
         # one replay serves every mode: the modes differ only in how the recorded confidences combine
         shared = out_dir(gt, variant, "records") / subset
         shared.mkdir(parents=True, exist_ok=True)
         (shared / "records.csv.gz").unlink(missing_ok=True)
-        run([replay, flat, shared / "records.csv", *FLAGS[variant], *STANDARD], stdout=subprocess.DEVNULL)
+        run([replay, run_dir, shared / "records.csv", *FLAGS[variant], *STANDARD], stdout=subprocess.DEVNULL)
         compress(shared / "records.csv")
         for mode in modes:
             cell = out_dir(gt, variant, mode) / subset
@@ -322,8 +318,6 @@ def evaluate(gt, variant, modes):
             for name in ("records.csv", "records.csv.gz"):
                 (cell / name).unlink(missing_ok=True)
             (cell / "records.csv.gz").symlink_to(Path("..") / ".." / shared.parent.name / subset / "records.csv.gz")
-        if os.environ.get("KEEP_RECEPTIONS") != "1":
-            flat.unlink()
         print(f"{subset}: replayed", flush=True)
 
     with ThreadPoolExecutor(JOBS) as pool:
@@ -331,8 +325,17 @@ def evaluate(gt, variant, modes):
 
     # the modes are scored in parallel processes (pure Python, CPU-bound), each streaming its records
     with ProcessPoolExecutor(min(JOBS, len(modes)), mp_context=multiprocessing.get_context("fork")) as pool:
-        results = pool.map(score_mode, [(gt, variant, mode) for mode in modes])
-        return dict(zip(modes, results))
+        association = pool.submit(write_association, gt, variant)
+        results = dict(zip(modes, pool.map(score_mode, [(gt, variant, mode) for mode in modes])))
+        association.result()
+        return results
+
+
+def write_association(gt, variant):
+    """Association quality of the shared replay: the modes share the tracks, so it is written once."""
+    out = results_dir(gt, DEFAULT_ERRORS) / "eval-association" / f"{variant}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(eval_association.table(out_dir(gt, variant, "records")))
 
 
 def score_mode(job):
@@ -342,15 +345,14 @@ def score_mode(job):
 
 
 def score(run, title, paradigm=None):
-    """table.md, fate.md, association.md, roc.md and roc.png of a run dir, with paradigm's confidence
-    (common.with_paradigm); (detection counts, fates, ROC areas)."""
-    (run / "association.md").write_text(association_eval.table(run))
+    """table.md, fate.md, roc.md and roc.png of a run dir, with paradigm's confidence (common.with_paradigm);
+    (detection counts, fates, ROC areas)."""
     return detection_table(run, paradigm), fate_table(run, paradigm), roc_table(run, title, paradigm)
 
 
 def main():
     args = sys.argv[1:]
-    variant = option(args, "--variant", "kalman")
+    variant = option(args, "--variant", "kalman-ctra")
     modes = option(args, "--confidence", "object").split(",")
     if variant not in FLAGS or not set(modes) <= set(CONFIDENCE) or len(args) > 1:
         sys.exit(__doc__)

@@ -2,20 +2,22 @@
 import csv
 import gzip
 import json
-import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GENERATOR = ROOT / "libs" / "Artery-Dataset-Generator"
+GENERATOR = ROOT / "libs" / "dataset-generator"
+sys.path.insert(0, str(GENERATOR / "scripts"))
+from sumo_clock import sumo_clock  # noqa: E402,F401  the generator's SUMO clock of a run or subset
 # Data, outside the submodules (which a re-clone would wipe) and apart from results/: the generator's ground truth and
-# SUMO logs (its container mounts this as its data/, scripts/setup_docker.sh DATA_DIR), the fault-injected subsets
-# and the flattened receptions the replay reads. results/ holds only what the experiments conclude
+# SUMO logs (its container mounts this as its data/, run.sh DATA_DIR) and the fault-injected
+# subsets, each run with its per-vehicle files (the replay's input). results/ holds only what the experiments conclude
 DATA = ROOT / "data"
-PYTHON = ROOT / ".venv" / "bin" / "python"  # error_diagnosis.py needs matplotlib (requirements.txt)
+PYTHON = ROOT / ".venv" / "bin" / "python"  # eval_detection_veremi.py needs matplotlib (requirements.txt)
 SUBSETS = ["Honest", "ConstPos", "ConstPosOffset", "RandomPos", "RandomPosOffset",
            "ConstSpeed", "ConstSpeedOffset", "RandomSpeed", "RandomSpeedOffset"]  # the fault-free baseline first
 
@@ -23,52 +25,18 @@ SUBSETS = ["Honest", "ConstPos", "ConstPosOffset", "RandomPos", "RandomPosOffset
 # at or before it, t0 + floor(t / STEP) * STEP, t0 the SUMO time of dataset time 0 (sumo_clock)
 STEP = 0.1  # SUMO step and vehicle_pose interval (generator poseInterval) [s]
 
-EARTH_RADIUS = 6371000.0  # [m], spherical: displacements of metres
-
-
-def sumo_clock(run):
-    """(SUMO --begin [s], SUMO time of dataset time 0 [s], SUMO configuration relative to the generator) of a
-    ground-truth run or of a subset made from one, from the run's omnetpp.ini snapshot (config/): its config's
-    launcher --begin plus sink.startTime (the warm-up), following `extends` down to [General]."""
-    run = Path(run)
-    meta = json.loads((run / "metadata.json").read_text())
-    if not (run / "config" / "omnetpp.ini").exists() and "injection" in meta:
-        run = Path(meta["injection"]["source"])  # a subset: its ground-truth run
-        if not (run / "metadata.json").is_file():
-            run = DATA / "groundtruth" / run.name  # recorded before the data moved
-    sections, name = {}, None
-    for line in (run / "config" / "omnetpp.ini").read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line.startswith("["):
-            name = line.strip("[]").removeprefix("Config ").strip()
-            sections[name] = {}
-        elif "=" in line and name is not None:
-            key, value = (s.strip() for s in line.split("=", 1))
-            sections[name][key] = value
-
-    def value(key):
-        config = meta["configName"]
-        while config is not None:
-            if key in sections.get(config, {}):
-                return sections[config][key]
-            config = sections.get(config, {}).get("extends", "General" if config != "General" else None)
-        raise KeyError(f"{key} not in {run}/config/omnetpp.ini [{meta['configName']}]")
-
-    begin = float(re.search(r"--begin (\d+(?:\.\d+)?)", value("*.traci.launcher.command")).group(1))
-    start = float(value("*.sink.startTime").removesuffix("s"))
-    return begin, begin + start, value("*.traci.launcher.sumocfg").strip('"')
-
 
 def engine_constant(name):
-    """A constexpr double of include/MechanismConstants.h, so the scripts follow the engine."""
-    text = (ROOT / "include" / "MechanismConstants.h").read_text()
-    match = re.search(rf"constexpr double {name} = ([-0-9.eE+]+);", text)
-    if match is None:
-        raise KeyError(f"{name} not in include/MechanismConstants.h")
-    return float(match.group(1))
+    """A constexpr double of include/Traits.h by its unique name (RETIRE_AFTER, MAX_POS_DEV), so the scripts follow
+    the engine."""
+    text = (ROOT / "include" / "Traits.h").read_text()
+    found = re.findall(rf"constexpr double {name} = ([-0-9.eE+]+);", text)
+    if len(found) != 1:
+        raise KeyError(f"{name}: {len(found)} definitions in include/Traits.h, expected 1")
+    return float(found[0])
 
 
-RETIRE_AFTER = engine_constant("DEFAULT_RETIRE_AFTER")  # track retirement [s]
+RETIRE_AFTER = engine_constant("RETIRE_AFTER")  # Traits<Tracker>, track retirement [s]
 
 # Detection as paper 1: one decision per received vector, flagged when the confidence after the vector is below
 # THRESHOLD; positive when the vector's content was falsified (attackType > 0; a CPM object takes its message's)
@@ -158,18 +126,6 @@ def metrics(tp, fp, tn, fn):
     return f1, fpr, accuracy, precision, recall
 
 
-def shift(lat, lon, east, north):
-    """lat/lon moved by east, north [m]."""
-    return (lat + math.degrees(north / EARTH_RADIUS),
-            lon + math.degrees(east / (EARTH_RADIUS * math.cos(math.radians(lat)))))
-
-
-def east_north(lat, lon, origin):
-    """Displacement [m] of lat/lon east and north of origin (lat, lon), the inverse of shift."""
-    return (math.radians(lon - origin[1]) * EARTH_RADIUS * math.cos(math.radians(origin[0])),
-            math.radians(lat - origin[0]) * EARTH_RADIUS)
-
-
 def option(args, name, default):
     """The value after `name` in args, both removed from args; default when absent."""
     if name in args:
@@ -189,12 +145,12 @@ VALIDATION_CONFIG = "veremi-val"   # 15:30-15:45, calibration and parameter choi
 def default_gt():
     """The generator's ground truth of config CONFIG (default TEST_CONFIG), run RUN (default 0)."""
     config, seed = os.environ.get("CONFIG", TEST_CONFIG), os.environ.get("RUN", "0")
-    return DATA / "groundtruth" / f"{config}-run{seed}"
+    return DATA / f"{config}-seed-{seed}" / "groundtruth"
 
 
 def validation_gt():
     """The generator's ground truth of VALIDATION_CONFIG, run RUN (default 0)."""
-    return DATA / "groundtruth" / f"{VALIDATION_CONFIG}-run{os.environ.get('RUN', '0')}"
+    return DATA / f"{VALIDATION_CONFIG}-seed-{os.environ.get('RUN', '0')}" / "groundtruth"
 
 
 def ground_truth_dir(args):
@@ -218,7 +174,7 @@ def run(cmd, **kw):
     subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
-JOBS = int(os.environ.get("JOBS", "3"))  # parallel workers of the per-subset work (scripts/veremi_eval.py)
+JOBS = int(os.environ.get("JOBS", "3"))  # parallel workers of the per-subset work (scripts/eval_detection_veremi.py)
 MIN_FREE_MB = 800  # a worker starts its next unit only with this much memory available
 
 
@@ -252,40 +208,61 @@ def build(build_dir, target="replay"):
     return build_dir / target
 
 
-def receptions_dir(experiment, gt):
-    """Where an experiment's flattened receptions (the replay's input) and their faults.toml go."""
-    return DATA / "receptions" / f"{experiment}-{Path(gt).name}"
+# results/<dataset>/<condition>/<experiment>: the dataset is the generator's run (veremi-test-seed-0), the condition
+# the error model the experiment replays: raw (no error, white noise sigma 0), s<sigma> (white position noise of
+# sigma m) or default-errors (the VeReMi Extension sensor errors, R from their jitter: eval_detection_veremi.STANDARD).
+# Tables across conditions sit at the dataset's root
+DEFAULT_ERRORS = "default-errors"
 
 
-def receptions(gt, subset, out, sensor_errors=False):
-    """The subset of ground truth gt (faults injected, receiver view), flattened to <out>/<subset>.csv; with
-    sensor_errors, the generator's VeReMi Extension sensor errors ([sensor_errors] of its faults.toml) are kept.
-    Returns the generator's subset dir."""
-    target = DATA / "subsets" / f"{gt.name}-{subset}{'-sensor-errors' if sensor_errors else ''}"
+def dataset_name(gt):
+    """The dataset of a ground-truth dir: data/veremi-test-seed-0/groundtruth -> veremi-test-seed-0 (a dir of the
+    earlier layout, veremi-test-run0, maps to the same name)."""
+    gt = Path(gt)
+    return gt.parent.name if gt.name == "groundtruth" else re.sub(r"-run(\d+)$", r"-seed-\1", gt.name)
+
+
+def dataset_dir(gt):
+    """data/<dataset>/: groundtruth/ and sumo/ (the generator), subsets/<fault>-<condition>/."""
+    return DATA / dataset_name(gt)
+
+
+def condition_of(sigma):
+    return "raw" if sigma == 0 else f"s{sigma:g}"
+
+
+def results_dir(gt, condition=None):
+    out = ROOT / "results" / dataset_name(gt)
+    return out / condition if condition else out
+
+
+def subset_dir(gt, fault, condition):
+    """data/<dataset>/subsets/<fault>-<condition>/: the fault (Honest, ConstPos, ...) under the condition's error
+    model, as in results/; the run dir is the replay's input."""
+    return dataset_dir(gt) / "subsets" / f"{fault}-{condition}"
+
+
+def receptions(gt, fault, condition="raw"):
+    """Makes the subset of ground truth gt (the generator's inject_profiles.py, which also writes its receivers/ and
+    poses/); condition raw (no error), s<sigma> (white position noise of sigma m, [white_noise] of its profile_injection.toml)
+    or DEFAULT_ERRORS (the VeReMi Extension sensor errors, its [sensor_errors]). Returns the subset dir, the replay's
+    input."""
+    sensor_errors = condition == DEFAULT_ERRORS
+    sigma = re.fullmatch(r"s([0-9.]+)", condition)
+    target = subset_dir(gt, fault, condition)
     shutil.rmtree(target, ignore_errors=True)
-    text = (GENERATOR / "config" / "faults.toml").read_text()
+    target.mkdir(parents=True)
+    text = (GENERATOR / "config" / "profile_injection.toml").read_text()
     text = re.sub(r'^input = .*$', f'input = "{gt}"', text, flags=re.M)
     text = re.sub(r'^output = .*$', f'output = "{target}"', text, flags=re.M)
-    types = "[]" if subset == "Honest" else f'["{subset}"]'
+    types = "[]" if fault == "Honest" else f'["{fault}"]'
     text = re.sub(r'^types = \[.*?\]', f'types = {types}', text, flags=re.M | re.S)
     if not sensor_errors:
         text = re.sub(r'\[sensor_errors\].*?(?=\n\[)', '', text, flags=re.S)
-    faults = out / f"{subset}.faults.toml"
+    if sigma:
+        text += f"\n[white_noise]\nsigma = {float(sigma.group(1))}\n"
+    faults = target / "faults.toml"
     faults.write_text(text)
     quiet = {"stdout": subprocess.DEVNULL}
-    run(["python3", GENERATOR / "scripts" / "inject_faults.py", faults], **quiet)
-    run(["python3", GENERATOR / "scripts" / "receiver_view.py", target], **quiet)
-    run(["python3", ROOT / "scripts" / "flatten_dataset.py", target, out / f"{subset}.csv"], **quiet)
-    # read only to flatten (several GB on the test window); vehicles, metadata and the pose links stay
-    shutil.rmtree(target / "receivers")
-    for name in ("cam_sent.jsonl", "cpm_sent.jsonl"):
-        (target / name).unlink()
+    run(["python3", GENERATOR / "scripts" / "inject_profiles.py", faults], **quiet)
     return target
-
-
-if __name__ == "__main__":
-    # shell use (view_in_sumo.sh): python3 scripts/common.py sumo-clock <run or subset dir> -> begin t0 sumocfg
-    import sys
-    if sys.argv[1:2] != ["sumo-clock"] or len(sys.argv) != 3:
-        sys.exit("usage: common.py sumo-clock <run or subset dir>")
-    print(*sumo_clock(sys.argv[2]))

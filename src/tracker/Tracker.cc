@@ -1,11 +1,6 @@
-#include "Tracker.h"
+#include "tracker/Tracker.h"
 
-#include "Angles.h"
-#include "Constants.h"
 #include "Hungarian.h"
-#include "MechanismConstants.h"
-#include "MotionModels.h"
-#include "measurement_package.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,119 +14,60 @@ SourceKey keyOf(const MotionVector& v)
     return SourceKey{v.author, v.objectId};
 }
 
-long long microseconds(double t)
-{
-    return std::llround(t * 1e6);
-}
-
-// compass angle (clockwise from north) -> ENU yaw (counter-clockwise from east), the UKF's
-// convention, wrapped to [-pi, pi]
-double compassToEnuYaw(double compassRad)
-{
-    return Angles::wrapPi(M_PI / 2.0 - compassRad);
-}
-
-// keeps the report as the track state without the filter: appended to the OLS window, trimmed to its W latest
-// reports; track.t is still the previous report's time
-void updateTrackWindow(ObjectTrack& track, const MotionVector& v)
-{
-    if (v.hasVelocity && !track.lastHasVelocity) {
-        // positions only so far: the window starts at the first report with a velocity
-        track.history.clear();
-    }
-    KinematicState s;
-    s.lon = v.x;
-    s.lat = v.y;
-    s.speed = v.hasVelocity ? v.speed : 0.0;
-    s.heading = v.hasVelocity ? v.heading * ConstantsWGS84::RAD_TO_DEG : 0.0;
-    s.time = v.t;
-    track.history.push_back(s);
-    while (track.history.size() > ConstantsPredictive::HISTORY_WINDOW) {
-        track.history.pop_front();
-    }
-}
-
-// the UKF's position R from the white measurement noise (EngineParams::measNoise); unset: the UKF's own value
-void setPositionNoiseR(UKF& filter, double measNoise)
-{
-    if (measNoise < 0.0) {
-        return;
-    }
-    const double sigma = std::hypot(measNoise, ConstantsAssociation::POS_NOISE_FLOOR);
-    filter.std_laspx_ = sigma;
-    filter.std_laspy_ = sigma;
-}
-
-MeasurementPackage laserOf(const MotionVector& v, long long timestamp)
-{
-    MeasurementPackage m;
-    m.sensor_type_ = MeasurementPackage::LASER;
-    m.raw_measurements_ = Eigen::VectorXd(4);
-    m.raw_measurements_ << v.x, v.y, v.speed, compassToEnuYaw(v.heading);
-    m.timestamp_ = timestamp;
-    return m;
-}
-
 }  // namespace
 
-Tracker::Tracker(const EngineParams& params)
-    : m_params(params)
+Tracker::Tracker(const Params& params)
+    : m_params(params), m_predictor(createPredictor(params))
 {
 }
 
 /**
- * @brief Projects the track to delta time t with a UKF copy
- * i. e. the track itself is not modified
+ * @brief Projects the track to time t; the track itself is not modified
  */
-void Tracker::project(const ObjectTrack& track, double t, UKF& out) const
+TrackEstimate Tracker::project(const ObjectTrack& track, double t) const
 {
     const double dt = t - track.t;
-    // plain copy: UKF_copy() leaves std_laspx_ uninitialised
-    out = track.filter;
-    if (!m_params.enableKalman) {
-        // history-aware CTRA from the latest accepted report (OLS-smoothed acceleration and yaw rate over the window)
-        const KinematicState& last = track.history.back();
-        PredictedState next{last.lat, last.lon, last.speed, last.heading};  // dt 0: the report itself
-        CartesianHistoryAwareCtraModel().predict(track.history, last, next, std::max(0.0, dt));
-        out.x_.setZero();
-        out.x_(0) = next.lon;
-        out.x_(1) = next.lat;
-        out.x_(2) = next.speed;
-        out.x_(3) = compassToEnuYaw(next.heading * ConstantsWGS84::DEG_TO_RAD);
-    } else {
-        // same stepping as the fusion in ProcessMeasurement
-        out.Predict(std::max(0.0, dt));
-    }
+    TrackEstimate e = m_predictor->project(*track.state, std::max(0.0, dt));
     // FIX: a report older than the track state (a CPM object measured before a newer report of the same object was
-    // fused) was compared with the newer state: an honest report off by v * |dt|, rejected at speed. The filter
-    // does not run backwards, so the state is moved back along its velocity to the report time
+    // accepted) was compared with the newer state: an honest report off by v * |dt|, rejected at speed. The
+    // predictors do not run backwards, so the state is moved back along its velocity to the report time
     if (dt < 0.0) {
-        out.x_(0) += out.x_(2) * std::cos(out.x_(3)) * dt;
-        out.x_(1) += out.x_(2) * std::sin(out.x_(3)) * dt;
+        e.x += e.speed * std::cos(e.yaw) * dt;
+        e.y += e.speed * std::sin(e.yaw) * dt;
     }
+    return e;
 }
 
-const UKF& Tracker::projected(const ObjectTrack& track, double t) const
+const TrackEstimate& Tracker::getProjection(const ObjectTrack& track, double t) const
 {
     const auto key = std::make_pair(track.id, t);
     auto it = m_projections.find(key);
     if (it == m_projections.end()) {
-        it = m_projections.emplace(key, UKF()).first;
-        project(track, t, it->second);
+        it = m_projections.emplace(key, project(track, t)).first;
     }
     return it->second;
+}
+
+TrackEstimate Tracker::getState(const ObjectTrack& track) const
+{
+    return m_predictor->getState(*track.state);
+}
+
+std::optional<double> Tracker::getNis(const ObjectTrack& track) const
+{
+    return m_predictor->getNis(*track.state);
 }
 
 bool Tracker::residual(const ObjectTrack& track, const MotionVector& v, double& residual, double* along,
                        double* across) const
 {
-    const UKF& predicted = projected(track, v.t);
-    const double dx = v.x - predicted.x_(0);
-    const double dy = v.y - predicted.x_(1);
+    const TrackEstimate& predicted = getProjection(track, v.t);
+    const double dx = v.x - predicted.x;
+    const double dy = v.y - predicted.y;
     residual = std::hypot(dx, dy);
     if (along != nullptr && across != nullptr) {
         // components along and across the projected track yaw (ENU)
-        const double yaw = predicted.x_(3);
+        const double yaw = predicted.yaw;
         *along = dx * std::cos(yaw) + dy * std::sin(yaw);
         *across = -dx * std::sin(yaw) + dy * std::cos(yaw);
     }
@@ -249,36 +185,27 @@ static void keepSize(ObjectTrack& track, const MotionVector& v)
     }
 }
 
-void Tracker::kalmanUpdate(ObjectTrack& track, const MotionVector& v)
+bool Tracker::update(ObjectTrack& track, const MotionVector& v)
 {
-    keepSize(track, v);  // every report that passed the checks, also one not fused below (no velocity, out of sequence)
-    // the UKF has no position-only measurement, so a report without velocity is not fused
-    if (!v.hasVelocity) {
-        return;
+    keepSize(track, v);  // every report that passed the checks, also one the predictor does not take below
+    // a report without velocity is not taken (the UKF has no position-only measurement), whatever the predictor
+    if (!std::isfinite(v.speed)) {
+        return false;
     }
     // Paradigm choice: a report older than the track state (out of sequence: a CPM object measured before a newer
-    // report of the same object was fused) is checked and scored, but not fused. The filter does not run
-    // backwards, so fusing it at the state time would pull the track back by v * |dt|
+    // report of the same object was accepted) is checked and scored, but not taken. The predictors do not run
+    // backwards, so taking it at the state time would pull the track back by v * |dt|
     if (v.t < track.t) {
-        return;
+        return false;
     }
-
-    if (!m_params.enableKalman) {
-        // the report replaces the state, without the filter
-        updateTrackWindow(track, v);
-        track.t = v.t;
-        track.lastHasVelocity = true;
-        return;
-    }
-
-    // projects the track to the reported time and fuses the measurement
-    track.filter.ProcessMeasurement(laserOf(v, microseconds(v.t)));
+    m_predictor->update(*track.state, v);
     track.t = v.t;
     track.lastHasVelocity = true;
+    return true;
 }
 
 /**
- * @brief Creates a new tracks starting the UKF with the first measurement
+ * @brief Creates a new track, its predictor state starting from the first vector
  */
 ObjectTrack& Tracker::initiateTrack(const MotionVector& v)
 {
@@ -286,33 +213,8 @@ ObjectTrack& Tracker::initiateTrack(const MotionVector& v)
     track.id = m_nextId++;  // local ids!
     keepSize(track, v);
     track.t = v.t;
-
-    track.filter.std_jerk_ = m_params.stdJerk;
-    track.filter.std_yawdd_ = m_params.stdYawAccel;
-
-    // the UKF initialises from its first measurement
-    MeasurementPackage first = laserOf(v, microseconds(v.t));
-    const std::array<double, 6>& p0 = v.hasVelocity ? m_params.p0 : m_params.p0NoVelocity;
-    track.filter.P0_diag_ = Eigen::Map<const Eigen::VectorXd>(p0.data(), 6);
-
-    if (!v.hasVelocity) {
-        // at rest, as the UKF's own RADAR initialisation
-        first.raw_measurements_(2) = 0.0;
-        first.raw_measurements_(3) = 0.0;
-    }
-
-    setPositionNoiseR(track.filter, m_params.measNoise);
-    // the position starts from the first vector, so its P0 is the effective position R (measNoise), as the
-    // constant P0 is the default R for the other measured states
-    track.filter.P0_diag_(0) = track.filter.std_laspx_ * track.filter.std_laspx_;
-    track.filter.P0_diag_(1) = track.filter.std_laspy_ * track.filter.std_laspy_;
-    track.filter.ProcessMeasurement(first);
-
-    if (!m_params.enableKalman) {
-        updateTrackWindow(track, v);  // the report as the track state without the filter
-    }
-
-    track.lastHasVelocity = v.hasVelocity;
+    track.lastHasVelocity = std::isfinite(v.speed);
+    track.state = m_predictor->init(v);
 
     m_tracks.push_back(std::move(track));
     return m_tracks.back();

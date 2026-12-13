@@ -12,7 +12,7 @@ cmake -S . -B build && cmake --build build -j2
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
-The ground truth comes from `libs/Artery-Dataset-Generator` (VeReMi Extension network and demand): `veremi-val`
+The ground truth comes from `libs/dataset-generator` (VeReMi Extension network and demand): `veremi-val`
 (15:30–15:45, calibration) and `veremi-test` (08:00–08:15, evaluation).
 
 ## Reproducing the paper
@@ -23,26 +23,32 @@ The ground truth comes from `libs/Artery-Dataset-Generator` (VeReMi Extension ne
 
 | Step | Script | Output |
 |---|---|---|
-| V1 | `flatten_truth.py`, `calibrate_ukf` | UKF Q and P0: `results/calibration/<val>/` |
-| V2 | `calib_maxposdev.py` | predictive bound quantiles: `results/calibration/<val>/` |
-| V3 | `sensitivity.py` | frozen, retire and maxPosDev sweeps: `results/sensitivity-<val>/` |
-| 1 | `kalman_eval.py` | Kalman vs OLS-CTRA per position noise: `results/kalman-eval-<test>/` |
-| 2 | `error_diagnosis.py` | confidence drops, physically possible or not |
-| 3 | `association_eval.py` | association quality |
-| 4 | `score_paradigm_ablation.py` | detection and ROC on Honest and the 8 faults, per paradigm: `results/veremi-eval-<test>/` |
+| V1 | `tuning_ukf` | UKF Q and P0: `<val>/raw/tuning-ukf.md` |
+| V2 | `calibration.py` | predictive bound quantiles: `<val>/default-errors/calibration.md` |
+| V3 | `sensitivity.py` | frozen, retire and maxPosDev sweeps: `<val>/default-errors/sensitivity.md` |
+| 1 | `verification_kalman.py` | Kalman vs OLS-CTRA per position noise: `<test>/verification-kalman.md`, records in `<test>/<condition>/verification-kalman/<variant>/` |
+| 2 | `eval_association.py` | association quality: `<test>/<condition>/eval-association/<variant>.md` |
+| 3 | `ablation_score_paradigms.py` | detection and ROC on Honest and the 8 faults, per paradigm: `<test>/default-errors/eval-detection-veremi/` |
 
-The calibration only writes reports; the values are fixed in `include/MechanismConstants.h`. Calibration
+The calibration only writes reports; the values are fixed in `include/Traits.h`. Calibration
 scripts refuse the test window. `SKIP_VALIDATION=1` skips V1–V3; `JOBS=N` sets the parallel workers (default 3).
 Each script's docstring has its details.
 
-Inputs live in `data/` (git-ignored: ground truth, fault subsets, receptions); `results/` keeps only conclusions.
+Inputs live in `data/<dataset>/` (git-ignored): `groundtruth/` and `sumo/` (the generator),
+`subsets/<fault>-<condition>/` (the injected subset); every run dir also holds its per-vehicle `receivers/` and
+`poses/` (the generator's `derive_tables.py`), which the replay reads. `results/` keeps only conclusions, as
+`results/<dataset>/<condition>/<experiment>/`: `<dataset>` the generator's run (`veremi-test-seed-0`,
+`veremi-val-seed-0`), `<condition>` the error model replayed (`raw`: none, white noise σ = 0; `s0.1`, `s0.3`: white
+position noise of σ m; `default-errors`: the VeReMi Extension sensor errors). Tables across conditions sit at the
+dataset's root; run logs in `results/logs/`.
 
 ## Cost on the VisionFive 2
 
 ```sh
-build/replay Honest.csv /dev/null --latency-out latency.csv   # neighbourhood per receiver
-scripts/select_receivers.py Honest.csv latency.csv bench.csv --receivers 20
-./vf2-setup/vf2_setup.sh --data bench.csv   # cross-compiles, builds the initramfs, netboots
+S=data/veremi-test-seed-0/subsets/Honest-default-errors
+build/replay $S /dev/null --latency-out latency.csv   # neighbourhood per receiver
+scripts/select_receivers.py $S latency.csv $S-bench --receivers 20   # run dir of the chosen receivers
+./vf2-setup/vf2_setup.sh --data $S-bench   # cross-compiles, builds the initramfs, netboots
 # on the board:
 cd /bench && ./run_benchmarks_riscv.sh --core 1 --repeat 3
 ```
@@ -55,5 +61,5 @@ cd /bench && ./run_benchmarks_riscv.sh --core 1 --repeat 3
 | plausibility | finite-value check |
 | associate | linked sources keep their track; the rest by Hungarian, gated |
 | checks | projection; speed, frozen, predictive |
-| kalmanUpdate | UKF predict and update |
+| update | the predictor takes the accepted report (kalman-ctra: UKF predict and update) |
 | score | Beta update of track and author |

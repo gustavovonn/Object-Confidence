@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Association quality per fault subset, against the station each vector really describes.
 
-Usage: association_eval.py <results dir>
-Reads <dir>/<fault type>/records.csv (scripts/veremi_eval.py) and writes <dir>/association.md.
+Usage: eval_association.py <results dir> [<out.md>]
+Reads <dir>/<fault type>/records.csv (scripts/eval_detection_veremi.py), or <dir>/records.csv alone (a fault-free
+replay, scripts/verification_kalman.py), and writes <out.md> (default <dir>/eval-association.md).
 
 Ground truth: `trueStation`, the station that sent the CAM or that the CPM object is (oracle);
 vectors without one (-1) and dropped vectors are left out of the metrics. Tracks are receiver-local.
@@ -13,10 +14,10 @@ vectors without one (-1) and dropped vectors are left out of the metrics. Tracks
   Honest rejected  honest vectors associated to a track and rejected by its checks, per origin
 
 k replays the engine's track cache from the records, in processing order: a track starts with its
-`started` vector, `fused` vectors renew it (track time = latest vector time), and before each message
+`started` vector, `accepted` vectors renew it (track time = latest vector time), and before each message
 the tracks whose time is more than RETIRE_AFTER before the message's reception time are retired. A
 station is in a track from each of its vectors there until RETIRE_AFTER after the last one, or until
-the track retires. Fused vectors without velocity, which the engine does not fuse, are not told apart.
+the track retires. Accepted vectors without velocity, which the predictor does not take, are not told apart.
 
 The fault-free baseline (Honest) comes first and stays out of the total, which sums the fault subsets.
 Subsets without records.csv are left out (a partial run).
@@ -56,7 +57,7 @@ def simultaneous(rows):
         tid, t = r["trackId"], float(r["t"])
         if r["outcome"] == "started":
             trackTime[tid] = t
-        elif r["outcome"] == "fused":
+        elif r["outcome"] == "accepted":
             trackTime[tid] = max(trackTime.get(tid, t), t)
         if r["attackType"] != "0" or r["trueStation"] == "-1":
             continue
@@ -124,8 +125,11 @@ def table(root):
               + f" | k >= {K_COLUMNS[-1]} |",
               "|---|---|" + "---|" * len(K_COLUMNS)]
     total = Counter()
-    for kind in [k for k in SUBSETS if records_path(root / k / "records.csv")]:
-        s = stats(load(root / kind / "records.csv"))
+    runs = [(k, root / k / "records.csv") for k in SUBSETS if records_path(root / k / "records.csv")]
+    if not runs and records_path(root / "records.csv"):
+        runs = [(SUBSETS[0], root / "records.csv")]
+    for kind, path in runs:
+        s = stats(load(path))
         if kind != SUBSETS[0]:
             total.update(s)
         lines.append(row(kind, s))
@@ -138,11 +142,15 @@ def table(root):
 
 
 def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit(__doc__)
     root = Path(sys.argv[1])
+    out = Path(sys.argv[2]) if len(sys.argv) == 3 else root / "eval-association.md"
     text = table(root)
-    (root / "association.md").write_text(text)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text)
     print(text)
-    print(f"wrote {root / 'association.md'}")
+    print(f"wrote {out}")
 
 
 if __name__ == "__main__":

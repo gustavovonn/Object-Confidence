@@ -11,12 +11,16 @@
 //   NEES of the UKF run over the report times of every station with measurements = truth + N(0, R),
 //       R known exactly, before and after calibration; Q and P0 are fitted on every other station
 //       (sorted by id) and validated on the rest.
-// Input: scripts/flatten_truth.py <ground truth> <dir> -> <dir>/truth.csv, <dir>/report_times.csv
-// Usage: calibrate_ukf <dir> <report.md> [--runs N] [--seed S]
+// Input: a ground-truth run of the dataset generator (the validation window): its poses/ (scripts/derive_tables.py),
+// vehicles.jsonl (lengths), cam_sent and cpm_sent (report times), in the run's local plane (metadata geo.origin)
+// Usage: tuning_ukf <ground-truth run dir> <report.md> [--runs N] [--seed S]
 
 #include "Angles.h"
-#include "LocalTangentPlane.h"
-#include "MessageAdapter.h"
+#include <GeographicLib/LocalCartesian.hpp>
+#include <GeographicLib/Math.hpp>
+#include "reader/LineReader.h"
+#include "reader/RunMetadata.h"
+#include "reader/Reader.h"
 #include "ukf.h"
 
 #include <algorithm>
@@ -175,17 +179,6 @@ struct NeesResult {
 // Small helpers
 // ================================================================================================
 
-std::vector<std::string> split(const std::string& line)
-{
-    std::vector<std::string> cells;
-    std::stringstream ss(line);
-    std::string cell;
-    while (std::getline(ss, cell, ',')) {
-        cells.push_back(cell);
-    }
-    return cells;
-}
-
 double mean(const std::vector<double>& v)
 {
     double s = 0.0;
@@ -247,63 +240,75 @@ std::array<double, 4> measurementStd()
 // Input
 // ================================================================================================
 
-// truth.csv row: station,time,lat,lon,heading,speed,accel,yawRate,length. The pose is converted as a
-// perfect CAM, so with the same front -> centre conversion and conventions as the receptions
-Pose poseOf(const std::vector<std::string>& c, const LocalTangentPlane& plane)
+// A simulator pose (front bumper) converted as a perfect CAM, so with the same front -> centre conversion and
+// conventions as the receptions (MessageAdapter::fromPose)
+Pose poseOf(uint64_t station, const reader::Pose& truth, double length, const GeographicLib::LocalCartesian& plane)
 {
-    CamReport cam;
-    cam.sender = static_cast<uint64_t>(std::stoll(c[0]));
-    cam.t = std::stod(c[1]);
-    cam.lat = std::stod(c[2]);
-    cam.lon = std::stod(c[3]);
-    cam.hasVelocity = true;
-    cam.headingDeg = std::stod(c[4]);
-    cam.speed = std::stod(c[5]);
-    cam.length = std::stod(c[8]);
-    const MotionVector mv = MessageAdapter::fromCam(cam, plane);
-
+    const MotionVector mv = MessageAdapter::fromPose(station, truth.time, truth.lat, truth.lon, truth.heading,
+                                                     truth.speed, length, plane);
     Pose p;
     p.t = mv.t;
     p.x = mv.x;
     p.y = mv.y;
     p.v = mv.speed;
     p.yaw = Angles::wrapPi(M_PI / 2.0 - mv.heading);
-    p.yawd = std::stod(c[7]) * M_PI / 180.0;  // positive to the left = counter-clockwise
-    p.a = std::stod(c[6]);
+    p.yawd = truth.yawRate * GeographicLib::Math::degree();  // positive to the left = counter-clockwise
+    p.a = truth.accel;
     return p;
 }
 
-void readPoses(std::ifstream& in, Stations& stations)
+// Every station's poses; a pose with a missing field, or of a station of unknown length, is dropped
+void readPoses(const reader::RunMetadata& run, Stations& stations)
 {
-    std::string line;
-    std::getline(in, line);  // header
-    std::unique_ptr<LocalTangentPlane> plane;  // origin: first pose
-    while (std::getline(in, line)) {
-        const auto c = split(line);
-        if (c.size() < 9) {
+    const GeographicLib::LocalCartesian plane = run.getLocalPlane();
+    for (uint64_t station : run.getVehiclePosesIds()) {
+        const double length = run.getDimensions(station).length;
+        if (!std::isfinite(length)) {
             continue;
         }
-        if (!plane) {
-            plane = std::make_unique<LocalTangentPlane>(std::stod(c[2]), std::stod(c[3]));
+        reader::Reader in(run.getVehiclePoseFile(station));
+        reader::Pose truth;
+        while (in.nextPose(truth)) {
+            const double fields[] = {truth.time, truth.lat, truth.lon, truth.heading, truth.speed, truth.accel,
+                                     truth.yawRate};
+            if (!std::all_of(std::begin(fields), std::end(fields), [](double f) { return std::isfinite(f); })) {
+                continue;
+            }
+            Station& s = stations[static_cast<int64_t>(station)];
+            s.id = static_cast<int64_t>(station);
+            s.poses.push_back(poseOf(station, truth, length, plane));
         }
-        Station& s = stations[std::stoll(c[0])];
-        s.id = std::stoll(c[0]);
-        s.poses.push_back(poseOf(c, *plane));
     }
 }
 
-void readReports(std::ifstream& in, Stations& stations)
+// The times each station is reported, as sent: the refSimTime of its own CAMs and the measTime of the CPM objects
+// whose objectStation it is
+void readReports(const reader::RunMetadata& run, Stations& stations)
 {
+    auto add = [&](int64_t station, double t) {
+        const auto it = stations.find(station);
+        if (it != stations.end()) {
+            it->second.reports.push_back(t);
+        }
+    };
     std::string line;
-    std::getline(in, line);  // header
-    while (std::getline(in, line)) {
-        const auto c = split(line);
-        if (c.size() < 2) {
+    reader::LineReader cams((run.getDirectoryPath() / "cam_sent.jsonl").string());
+    while (cams.next(line)) {
+        const nlohmann::json m = nlohmann::json::parse(line);
+        add(m.at("sender").get<int64_t>(), m.at("refSimTime").get<double>());
+    }
+    reader::LineReader cpms((run.getDirectoryPath() / "cpm_sent.jsonl").string());
+    while (cpms.next(line)) {
+        const nlohmann::json m = nlohmann::json::parse(line);
+        const auto objects = m.find("objects");
+        if (objects == m.end() || !objects->is_array()) {
             continue;
         }
-        auto it = stations.find(std::stoll(c[0]));
-        if (it != stations.end()) {
-            it->second.reports.push_back(std::stod(c[1]));
+        for (const nlohmann::json& o : *objects) {
+            const int64_t station = MessageAdapter::identifier(o, "objectStation");
+            if (station >= 0) {
+                add(station, o.at("measTime").get<double>());
+            }
         }
     }
 }
@@ -336,13 +341,14 @@ void flagSteps(Station& s)
 
 bool load(const std::string& dir, Stations& stations)
 {
-    std::ifstream truth(dir + "/truth.csv");
-    std::ifstream reports(dir + "/report_times.csv");
-    if (!truth || !reports) {
+    try {
+        const reader::RunMetadata run(dir);
+        readPoses(run, stations);
+        readReports(run, stations);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s\n", e.what());
         return false;
     }
-    readPoses(truth, stations);
-    readReports(reports, stations);
     for (auto& [id, s] : stations) {
         sortStation(s);
         flagSteps(s);
@@ -888,7 +894,7 @@ bool writeReport(const Options& opt, std::size_t stations, std::size_t fit, std:
     if (md == nullptr) {
         return false;
     }
-    std::fprintf(md, "# UKF calibration on ground truth\n\nSource: `%s` (tools/calibrate_ukf.cc). "
+    std::fprintf(md, "# UKF calibration on ground truth\n\nSource: `%s` (scripts/calibration_ukf.cc). "
                      "%zu stations: Q and P0 fitted on %zu (every other by id), NEES on the other %zu.\n",
                  opt.dir.c_str(), stations, fit, eval);
     writeData(md, steps, share, beyond);
@@ -915,7 +921,7 @@ void printSummary(const Options& opt, const QResult& q, const P0Result& r)
 
 int usage(const char* program)
 {
-    std::fprintf(stderr, "usage: %s <dir with truth.csv, report_times.csv> <report.md> [--runs N] [--seed S]\n",
+    std::fprintf(stderr, "usage: %s <ground-truth run dir> <report.md> [--runs N] [--seed S]\n",
                  program);
     return EXIT_FAILURE;
 }
@@ -951,7 +957,7 @@ int main(int argc, char** argv)
 
     Stations stations;
     if (!load(opt.dir, stations)) {
-        std::fprintf(stderr, "cannot read %s/truth.csv or report_times.csv\n", opt.dir.c_str());
+        std::fprintf(stderr, "cannot read the run %s\n", opt.dir.c_str());
         return EXIT_FAILURE;
     }
     StationSet fitSet, evalSet;

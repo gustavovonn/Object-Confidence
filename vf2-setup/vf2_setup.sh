@@ -6,7 +6,7 @@
 #   1. Toolchain: Verifies cross-compilation tools
 #   2. BusyBox: Fetches/builds static via busybox_build_riscv.sh
 #   3. Project Code: Cross-compiles static C++ replay (ObjectConfidenceEngine) for RISC-V 64-bit
-#   4. Project Data: Verifies the receptions of the preliminary fault subsets
+#   4. Project Data: Verifies the run dirs of the fault subsets (receivers/)
 #   5. Rootfs Staging & Packaging: Stages /bench and creates initramfs.cpio.gz
 #   6. TFTP Deployment: Syncs boot payload to TFTP directory
 # ==============================================================================
@@ -22,9 +22,9 @@ CONFIG_DIR="$SCRIPT_DIR/config"                   # prebuilt kernel Image + devi
 BUSYBOX_DIR="$SCRIPT_DIR/busybox"
 INSTALL_DIR="$BUSYBOX_DIR/_install"
 BUILD_RISCV_DIR="$REPO_ROOT/build-riscv"
-RECEPTIONS_DIR=""                                 # data/receptions/veremi-eval-<name>/<subset>.csv, KEEP_RECEPTIONS=1 scripts/veremi_eval.py
-DATA_ROWS="${DATA_ROWS:-60000}"                   # receptions rows staged per subset, 0: all
-BENCH_DATA=""                                     # one prepared receptions CSV instead (scripts/select_receivers.py)
+RECEPTIONS_DIR=""                                 # data/<dataset>/subsets, with <fault>-default-errors/receivers/ (scripts/eval_detection_veremi.py)
+DATA_RECEIVERS="${DATA_RECEIVERS:-10}"            # whole receivers staged per subset, lowest ids first, 0: all
+BENCH_DATA=""                                     # one prepared run dir instead (scripts/select_receivers.py)
 INITRAMFS_CPIO="$SCRIPT_DIR/initramfs.cpio"
 INITRAMFS_GZ="$SCRIPT_DIR/initramfs.cpio.gz"
 TFTP_DIR="${TFTP_DIR:-/srv/tftp}"
@@ -55,8 +55,8 @@ while [ $# -gt 0 ]; do
             REBUILD_PROJECT=1
             shift
             ;;
-        --data-rows)
-            DATA_ROWS="$2"
+        --data-receivers)
+            DATA_RECEIVERS="$2"
             shift 2
             ;;
         --results)
@@ -98,9 +98,9 @@ while [ $# -gt 0 ]; do
             echo "  --rebuild-all        Clean and rebuild both BusyBox and C++ project"
             echo "  --rebuild-busybox    Force recompilation of static BusyBox"
             echo "  --rebuild-project    Force clean cross-compilation of C++ replay"
-            echo "  --data-rows <N>      Receptions rows staged per subset, 0 for all (default: $DATA_ROWS)"
-            echo "  --results <dir>      receptions dir of scripts/veremi_eval.py, data/receptions/veremi-eval-<name> (default: the newest)"
-            echo "  --data <csv>         stage only this receptions CSV (whole receivers, scripts/select_receivers.py), not the subsets"
+            echo "  --data-receivers <N> Whole receivers staged per subset, 0 for all (default: $DATA_RECEIVERS)"
+            echo "  --results <dir>      subsets dir of a dataset, data/<dataset>/subsets (default: the newest with receivers/)"
+            echo "  --data <run dir>     stage only this run dir (chosen receivers, scripts/select_receivers.py), not the subsets"
             echo "  --skip-tftp          Skip TFTP deployment step entirely"
             echo "  --skip-tftp-network  Deploy TFTP payload without reconfiguring host network"
             echo "  --tftp-dir <path>    Set custom TFTP deploy target (default: $TFTP_DIR)"
@@ -117,13 +117,35 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Newest data/receptions/veremi-eval-<name>/ holding <subset>.csv (standard condition: VeReMi sensor errors)
+# Newest data/<dataset>/subsets/ holding <fault>-default-errors/receivers/ (standard condition: VeReMi sensor errors)
 newest_results() {
-    for d in $(ls -td "$REPO_ROOT"/data/receptions/veremi-eval-*/ 2>/dev/null); do
-        if ls "$d"*.csv >/dev/null 2>&1; then
+    for d in $(ls -td "$REPO_ROOT"/data/*/subsets/ 2>/dev/null); do
+        if ls -d "$d"*-default-errors/receivers >/dev/null 2>&1; then
             echo "${d%/}"
             return
         fi
+    done
+}
+subset_runs() {
+    for d in "$RECEPTIONS_DIR"/*-default-errors; do
+        [ -d "$d/receivers" ] && echo "$d"
+    done
+}
+
+# Stages run dir $1 as $2 (metadata.json, vehicles.jsonl, receivers/), at most $3 receivers (0: all), lowest ids
+# first; .jsonl.zst decompressed, the board has no zstd
+stage_run() {
+    mkdir -p "$2/receivers"
+    cp -f "$1/metadata.json" "$1/vehicles.jsonl" "$2/"
+    _n=0
+    for f in $(ls -1 "$1/receivers" | sort -n); do
+        [ "$3" != "0" ] && [ "$_n" -ge "$3" ] && break
+        case "$f" in
+            *.jsonl.zst) zstd -dqf "$1/receivers/$f" -o "$2/receivers/${f%.zst}" ;;
+            *.jsonl) cp -f "$1/receivers/$f" "$2/receivers/$f" ;;
+            *) continue ;;
+        esac
+        _n=$((_n + 1))
     done
 }
 [ -z "$RECEPTIONS_DIR" ] && RECEPTIONS_DIR="$(newest_results)"
@@ -136,7 +158,7 @@ echo " Cross Compiler      : ${CROSS_COMPILE}gcc / ${CROSS_COMPILE}g++"
 echo " Workspace Root      : $REPO_ROOT"
 echo " Staging Rootfs      : $INSTALL_DIR"
 echo " Initramfs Payload   : $INITRAMFS_GZ"
-echo " Receptions          : $RECEPTIONS_DIR (rows per subset: $DATA_ROWS)"
+echo " Subsets             : $RECEPTIONS_DIR (receivers per subset: $DATA_RECEIVERS)"
 echo " Boot Config         : $CONFIG_DIR"
 echo " TFTP Destination    : $TFTP_DIR"
 echo " TFTP Host Interface : $TFTP_IFACE ($TFTP_HOST_IP)"
@@ -203,27 +225,27 @@ build_project_code() {
 prepare_project_data() {
     echo ""
     if [ -n "$BENCH_DATA" ]; then
-        [ -f "$BENCH_DATA" ] || { echo "[!] Error: $BENCH_DATA not found."; exit 1; }
-        echo "[*] [Module 4/6] Benchmark receptions: $BENCH_DATA (whole receivers)"
+        [ -d "$BENCH_DATA/receivers" ] || { echo "[!] Error: $BENCH_DATA/receivers not found."; exit 1; }
+        echo "[*] [Module 4/6] Benchmark run dir: $BENCH_DATA (chosen receivers)"
         return
     fi
-    echo "[*] [Module 4/6] Verifying benchmark receptions ($RECEPTIONS_DIR/*.csv)..."
+    echo "[*] [Module 4/6] Verifying benchmark subsets ($RECEPTIONS_DIR/*-default-errors/receivers/)..."
 
-    # The receptions are flattened from the fault-injected subsets; regenerate them when missing
-    COUNT=$(ls -1 "$RECEPTIONS_DIR"/*.csv 2>/dev/null | wc -l)
+    # The subsets are made by scripts/eval_detection_veremi.py (the generator's inject_profiles.py); make them when missing
+    COUNT=$(subset_runs | wc -l)
     if [ "$COUNT" -eq 0 ]; then
-        echo "[!] No receptions found. Invoking KEEP_RECEPTIONS=1 scripts/veremi_eval.py..."
-        (cd "$REPO_ROOT" && KEEP_RECEPTIONS=1 python3 scripts/veremi_eval.py)
+        echo "[!] No subsets found. Invoking scripts/eval_detection_veremi.py..."
+        (cd "$REPO_ROOT" && python3 scripts/eval_detection_veremi.py)
         RECEPTIONS_DIR="$(newest_results)"
-        COUNT=$(ls -1 "$RECEPTIONS_DIR"/*.csv 2>/dev/null | wc -l)
+        COUNT=$(subset_runs | wc -l)
     fi
 
     if [ "$COUNT" -eq 0 ]; then
-        echo "[!] Error: No receptions in $RECEPTIONS_DIR."
-        echo "    Verify the ground truth of libs/Artery-Dataset-Generator (see README.md)."
+        echo "[!] Error: No subsets in $RECEPTIONS_DIR."
+        echo "    Verify the ground truth of libs/dataset-generator (see README.md)."
         exit 1
     fi
-    echo "[+] $COUNT receptions subset(s) ready in $RECEPTIONS_DIR"
+    echo "[+] $COUNT subset(s) ready in $RECEPTIONS_DIR"
 }
 
 # ------------------------------------------------------------------------------
@@ -244,21 +266,17 @@ stage_and_package() {
     cp -f "$SCRIPT_DIR/run_benchmarks_riscv.sh" bench/run_benchmarks_riscv.sh
     chmod +x bench/run_benchmarks_riscv.sh
 
-    # 3. Install project trace data: header plus the first DATA_ROWS rows of each subset
+    # 3. Install project trace data: one run dir per subset, its first DATA_RECEIVERS receivers
     rm -rf bench/data/*
     if [ -n "$BENCH_DATA" ]; then
-        cp -f "$BENCH_DATA" "bench/data/$(basename "$BENCH_DATA")"
+        stage_run "$BENCH_DATA" "bench/data/$(basename "$BENCH_DATA")" 0
     else
-    for f in "$RECEPTIONS_DIR"/*.csv; do
-        subset="$(basename "$f" .csv)"
-        if [ "$DATA_ROWS" = "0" ]; then
-            cp -f "$f" "bench/data/$subset.csv"
-        else
-            head -n "$((DATA_ROWS + 1))" "$f" > "bench/data/$subset.csv"
-        fi
+    for d in $(subset_runs); do
+        subset="$(basename "$d")"
+        stage_run "$d" "bench/data/${subset%-default-errors}" "$DATA_RECEIVERS"
     done
     fi
-    echo "[+] Staged $(ls -1 bench/data/*.csv 2>/dev/null | wc -l) receptions subset(s) into /bench/data/ ($(du -sh bench/data | cut -f1))"
+    echo "[+] Staged $(ls -d bench/data/*/ 2>/dev/null | wc -l) run dir(s) into /bench/data/ ($(du -sh bench/data | cut -f1))"
 
     # 4. Generate Init Script (/init)
     cat << 'EOF' > init
@@ -276,7 +294,7 @@ echo "   STARFIVE VISIONFIVE 2 / OBJECT CONFIDENCE LATENCY BENCHMARK    "
 echo "=================================================================="
 echo " Architecture: $(uname -m) (Kernel: $(uname -r))"
 echo " Bench Dir   : /bench"
-echo " Datasets    : $(ls /bench/data/*.csv 2>/dev/null | wc -l) fault subsets"
+echo " Datasets    : $(ls -d /bench/data/*/ 2>/dev/null | wc -l) run dirs"
 echo "------------------------------------------------------------------"
 echo " QUICK COMMANDS:"
 echo "   1. Run all subsets (default):"
@@ -286,7 +304,7 @@ echo "   2. Run single subset (e.g. ConstPos), pinned to core 1, 5 runs:"
 echo "      cd /bench && ./run_benchmarks_riscv.sh --profile ConstPos --core 1 --repeat 5"
 echo ""
 echo "   3. Direct low-level execution:"
-echo "      /bench/replay /bench/data/ConstPos.csv /dev/null --profile"
+echo "      /bench/replay /bench/data/ConstPos /dev/null --profile"
 echo "=================================================================="
 
 exec /bin/sh

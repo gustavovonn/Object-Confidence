@@ -1,19 +1,20 @@
 #include "ObjectConfidenceEngine.h"
 
-#include "Angles.h"
-#include "Constants.h"
-#include "MechanismConstants.h"
-
 #include <algorithm>
 #include <cmath>
 
-ObjectConfidenceEngine::ObjectConfidenceEngine(EngineParams params)
-    : m_params(params), m_tracker(params), m_scorer(params.forgetting), m_authorScorer(params.forgetting),
-      m_authorKindScorer(params.forgetting)
+ObjectConfidenceEngine::ObjectConfidenceEngine()
+    : ObjectConfidenceEngine(Params{})
 {
 }
 
-std::vector<VectorRecord> ObjectConfidenceEngine::onMotionVectors(const std::vector<MotionVector>& vectors,
+ObjectConfidenceEngine::ObjectConfidenceEngine(const Params& params)
+    : m_params(params), m_tracker(params.tracker), m_checker(params.checker), m_scorer(params.scorer),
+      m_authorScorer(params.scorer), m_authorKindScorer(params.scorer)
+{
+}
+
+std::vector<EngineReport> ObjectConfidenceEngine::onMotionVectors(const std::vector<MotionVector>& vectors,
                                                                   uint64_t receiver, double now)
 {
     MaybeStage whole(m_timer, "onMotionVectors");
@@ -30,16 +31,16 @@ std::vector<VectorRecord> ObjectConfidenceEngine::onMotionVectors(const std::vec
 
     // projections of the previous message are stale: tracks were updated and time moved on
     m_tracker.clearProjections();
-    m_liveTracks = m_tracker.tracks().size();
+    m_liveTracks = m_tracker.getTracks().size();
 
-    std::vector<VectorRecord> out(vectors.size());
+    std::vector<EngineReport> out(vectors.size());
     std::vector<const MotionVector*> plausibleVectors;
     std::vector<std::size_t> plausibleIndex;
     {
         MaybeStage s(m_timer, "1 plausibility");
         for (std::size_t i = 0; i < vectors.size(); ++i) {
             const MotionVector& v = vectors[i];
-            VectorRecord& r = out[i];
+            EngineReport& r = out[i];
             r.t = v.t;
             r.receiver = receiver;
             r.author = v.author;
@@ -47,7 +48,7 @@ std::vector<VectorRecord> ObjectConfidenceEngine::onMotionVectors(const std::vec
             r.origin = v.origin;
             r.trueStation = v.trueStation;
 
-            if (plausibilityCheck(v)) {
+            if (m_checker.plausible(v)) {
                 plausibleVectors.push_back(&v);
                 plausibleIndex.push_back(i);
             } else {
@@ -69,46 +70,11 @@ std::vector<VectorRecord> ObjectConfidenceEngine::onMotionVectors(const std::vec
     return out;
 }
 
-bool ObjectConfidenceEngine::plausibilityCheck(const MotionVector& v) const
-{
-    const bool position = std::isfinite(v.t) && std::isfinite(v.x) && std::isfinite(v.y);
-    const bool velocity = !v.hasVelocity || (std::isfinite(v.speed) && std::isfinite(v.heading) && v.speed >= 0.0);
-    return position && velocity;
-}
-
-/**
- * @brief Consistency against the track: the reported speed against the track's speed projected to the report
- * time (speed check), and a moving object reported too close to the track's position at its latest update
- * (frozen rule). Needs a velocity in the report and in the track; passes without one
- * @return true when passed
- */
-bool ObjectConfidenceEngine::consistencyCheck(const ObjectTrack& track, const MotionVector& v,
-                                              const UKF& predicted) const
-{
-    if (!m_params.enableConsistency || !v.hasVelocity || !track.lastHasVelocity) {
-        return true;
-    }
-    if (std::abs(v.speed - predicted.x_(2)) > m_params.speedToleranceMps) {
-        return false;
-    }
-    const double dt = std::abs(v.t - track.t);
-    if (!m_params.enableFrozen || dt < ConstantsConsistency::FROZEN_MIN_DT) {
-        return true;
-    }
-    const bool kalman = m_params.enableKalman;
-    const double x = kalman ? track.filter.x_(0) : track.history.back().lon;
-    const double y = kalman ? track.filter.x_(1) : track.history.back().lat;
-    const double speed = 0.5 * (v.speed + (kalman ? track.filter.x_(2) : track.history.back().speed));
-    const bool frozen = speed > ConstantsConsistency::FROZEN_SPEED_THRESHOLD
-                        && std::hypot(v.x - x, v.y - y) < m_params.frozenScale * speed * dt;
-    return !frozen;
-}
-
 /**
  * @brief The vector's verdict as evidence on its track, its author and its author and kind, whatever the paradigm:
  * the paradigms differ only in the confidence they report (combine), so one run records all three
  */
-void ObjectConfidenceEngine::score(const MotionVector& v, TrackId trackId, bool passed, VectorRecord& r)
+void ObjectConfidenceEngine::score(const MotionVector& v, TrackId trackId, bool passed, ScorerReport& r)
 {
     r.objectConfidence = passed ? m_scorer.hit(trackId) : m_scorer.miss(trackId);
     r.authorConfidence = passed ? m_authorScorer.hit(v.author) : m_authorScorer.miss(v.author);
@@ -123,9 +89,9 @@ uint64_t ObjectConfidenceEngine::getAuthorKindKey(const MotionVector& v)
     return (v.author << 1) | (v.origin == Origin::Cpm ? 1u : 0u);
 }
 
-// the confidence of EngineParams::confidence: the track's, or the lower of the track's and the author's (or author
+// the confidence of Params::confidence: the track's, or the lower of the track's and the author's (or author
 // and kind)
-double ObjectConfidenceEngine::combine(const VectorRecord& r) const
+double ObjectConfidenceEngine::combine(const ScorerReport& r) const
 {
     switch (m_params.confidence) {
         case ConfidenceMode::MinAuthor: return std::min(r.objectConfidence, r.authorConfidence);
@@ -134,67 +100,62 @@ double ObjectConfidenceEngine::combine(const VectorRecord& r) const
     }
 }
 
-bool ObjectConfidenceEngine::predictiveCheck(double residual) const
-{
-    return !m_params.enablePredictive || residual <= m_params.maxPosDev;
-}
-
 /**
  * @brief Pipeline for each single state motion vector: check, associate,
  * update, score
  */
-void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, VectorRecord& r)
+void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, EngineReport& r)
 {
     ObjectTrack* track = trackId != 0 ? m_tracker.getObjectTrack(trackId) : nullptr;
-    double residual = -1.0;
-    bool projected = false;
-    bool passed = false;
+    std::optional<CheckerReport> checker;  // set when the track was projected
+    TrackEstimate projection;
     if (track != nullptr) {
         MaybeStage s(m_timer, "3 checks");
-        const UKF& predicted = m_tracker.projected(*track, v.t);
-        residual = std::hypot(v.x - predicted.x_(0), v.y - predicted.x_(1));
-        projected = std::isfinite(residual);
-        if (projected) {
-            r.consistencyFailed = !consistencyCheck(*track, v, predicted);
-            r.predictiveFailed = !predictiveCheck(residual);
-            if (m_params.recordState) {
-                r.predX = predicted.x_(0);
-                r.predY = predicted.x_(1);
-                r.vhat = predicted.x_(2);
-            }
-
-            passed = !r.predictiveFailed && !r.consistencyFailed;
-        }
+        projection = m_tracker.getProjection(*track, v.t);
+        checker = m_checker.check(m_tracker, *track, v, projection);
     }
 
+    TrackerReport tracker;
+    ScorerReport scorer;
+
     // New track
-    if (!projected) {
-        // Creates the new track and starts the UKF
+    if (!checker) {
+        // Creates the new track, its state starting from this vector
         const ObjectTrack& started = m_tracker.initiateTrack(v);
 
         m_tracker.setBind(v, started.id);
-        r.outcome = Outcome::StartedTrack;
-        r.trackId = started.id;
+        tracker.trackId = started.id;
+        tracker.taken = true;
         // a new track starts trusted and adds no evidence: its confidence is its author's
-        r.objectConfidence = 1.0;
-        r.authorConfidence = m_authorScorer.getConfidence(v.author);
-        r.authorKindConfidence = m_authorKindScorer.getConfidence(getAuthorKindKey(v));
-        r.confidence = combine(r);
-        recordState(started, r);
+        scorer.objectConfidence = 1.0;
+        scorer.authorConfidence = m_authorScorer.getConfidence(v.author);
+        scorer.authorKindConfidence = m_authorKindScorer.getConfidence(getAuthorKindKey(v));
+        scorer.confidence = combine(scorer);
+        // the track's state after the vector, as its predictor keeps it
+        if (m_params.recordState) {
+            tracker.stateT = started.t;
+            tracker.state = m_tracker.getState(started);
+        }
+        r.outcome = Outcome::StartedTrack;
+        r.tracker = tracker;
+        r.scorer = scorer;
         return;
     }
 
-    // a source that lost its track to another object of its message is bound again where it is fused
+    const bool passed = !checker->predictiveFailed && !checker->consistencyFailed;
+    // a source that lost its track to another object of its message is bound again where it is accepted
     const bool bound = m_tracker.getTrackId(v) == track->id;
-    r.trackId = track->id;
-    r.residual = residual;
+    tracker.trackId = track->id;
+    if (m_params.recordState) {
+        tracker.projection = projection;
+    }
 
     // If the object passed the checks, update the known track with the measurement
     if (passed) {
-        MaybeStage s(m_timer, "4 kalmanUpdate");
-        m_tracker.kalmanUpdate(*track, v);
-        if (m_params.recordState && m_params.enableKalman && v.hasVelocity && v.t >= track->t) {  // fused
-            r.nis = track->filter.NIS_laser_;
+        MaybeStage s(m_timer, "4 update");
+        tracker.taken = m_tracker.update(*track, v);
+        if (m_params.recordState && tracker.taken) {
+            tracker.nis = m_tracker.getNis(*track);
         }
         if (!bound) {
             m_tracker.setBind(v, track->id);
@@ -203,33 +164,15 @@ void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, Vec
 
     {
         MaybeStage s(m_timer, "5 score");
-        r.outcome = passed ? Outcome::Fused : Outcome::Rejected;
-        score(v, r.trackId, passed, r);
+        score(v, tracker.trackId, passed, scorer);
     }
 
-    recordState(*track, r);
-}
-
-/**
- * @brief The track's reference state after a vector (EngineParams::recordState): the filter's, or the latest
- * accepted report's without the Kalman filter
- */
-void ObjectConfidenceEngine::recordState(const ObjectTrack& track, VectorRecord& r) const
-{
-    if (!m_params.recordState) {
-        return;
+    if (m_params.recordState) {
+        tracker.stateT = track->t;
+        tracker.state = m_tracker.getState(*track);
     }
-    r.stateT = track.t;
-    if (m_params.enableKalman) {
-        r.stateX = track.filter.x_(0);
-        r.stateY = track.filter.x_(1);
-        r.stateV = track.filter.x_(2);
-        r.stateYaw = track.filter.x_(3);
-    } else {
-        const KinematicState& last = track.history.back();
-        r.stateX = last.lon;
-        r.stateY = last.lat;
-        r.stateV = last.speed;
-        r.stateYaw = Angles::wrapPi(Angles::compassToCartesianDeg(last.heading) * ConstantsWGS84::DEG_TO_RAD);
-    }
+    r.outcome = passed ? Outcome::Accepted : Outcome::Rejected;
+    r.tracker = tracker;
+    r.checker = checker;
+    r.scorer = scorer;
 }

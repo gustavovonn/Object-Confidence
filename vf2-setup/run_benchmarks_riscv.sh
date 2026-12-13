@@ -70,7 +70,7 @@ while [ $# -gt 0 ]; do
             echo ""
             echo "Options:"
             echo "  -p, --profile <name>   Run a single fault subset (e.g. ConstPos); default: all"
-            echo "  -d, --dir <path>       Directory with <subset>.csv receptions (default: $SCRIPT_DIR/data)"
+            echo "  -d, --dir <path>       Directory with one run dir per subset (default: $SCRIPT_DIR/data)"
             echo "  -b, --bin <path>       Path to the replay binary (default: $DEFAULT_BIN)"
             echo "  -n, --max-msgs <N>     Maximum messages per subset, 0 for all (default: 0)"
             echo "  -r, --repeat <N>       Repetitions for stability (default: 1)"
@@ -100,30 +100,28 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
-# the standard condition: UKF position R from the VeReMi jitter (VEREMI_JITTER, scripts/veremi_eval.py STANDARD)
+# the standard condition: UKF position R from the VeReMi jitter (VEREMI_JITTER, scripts/eval_detection_veremi.py STANDARD)
 MEAS_NOISE="${MEAS_NOISE:-0.1}"
 
 DATASETS=""
 if [ -n "$DATA_DIR" ] || [ -d "$SCRIPT_DIR/data" ]; then
     [ -z "$DATA_DIR" ] && DATA_DIR="$SCRIPT_DIR/data"
-    for f in "$DATA_DIR"/*.csv; do
-        [ -f "$f" ] && DATASETS="$DATASETS $f"
+    for f in "$DATA_DIR"/*; do
+        [ -d "$f/receivers" ] && DATASETS="$DATASETS $f"
     done
 else
-    # host: the newest receptions kept by KEEP_RECEPTIONS=1 scripts/veremi_eval.py
-    for d in $(ls -td "$REPO_ROOT"/data/receptions/veremi-eval-*/ 2>/dev/null); do
-        for f in "$d"*.csv; do
-            [ -f "$f" ] && DATASETS="$DATASETS $f"
+    # host: the newest subsets made by scripts/eval_detection_veremi.py
+    for d in $(ls -td "$REPO_ROOT"/data/*/subsets/ 2>/dev/null); do
+        for f in "$d"*-default-errors; do
+            [ -d "$f/receivers" ] && DATASETS="$DATASETS $f"
         done
         [ -n "$DATASETS" ] && break
     done
 fi
 
 subset_of() {
-    case "$1" in
-        */receptions.csv) basename "$(dirname "$1")" ;;
-        *) basename "$1" .csv ;;
-    esac
+    s="$(basename "$1")"
+    echo "${s%-default-errors}"
 }
 
 if [ -n "$PROFILE" ]; then
@@ -139,8 +137,8 @@ if [ -n "$PROFILE" ]; then
 fi
 
 if [ -z "$DATASETS" ]; then
-    echo "[!] Error: no receptions found."
-    echo "    Specify via --dir <path> or generate them with KEEP_RECEPTIONS=1 python3 scripts/veremi_eval.py"
+    echo "[!] Error: no run dirs found."
+    echo "    Specify via --dir <path> or make the subsets with python3 scripts/eval_detection_veremi.py"
     exit 1
 fi
 

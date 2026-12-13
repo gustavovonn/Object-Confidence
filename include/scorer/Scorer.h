@@ -1,15 +1,26 @@
 #ifndef SCORER_H_
 #define SCORER_H_
 
+#include "Traits.h"
+
 #include <cstdint>
 #include <unordered_map>
 
+// Confidence of a vector: its track's (Object), or the lower of its track's and its author's (MinAuthor), or of its
+// track's and its author's for that container kind, CAM or CPM objects (MinAuthorKind)
+enum class ConfidenceMode : uint8_t { Object, MinAuthor, MinAuthorKind };
+
 // Confidence per key (a track, or an author): Beta reputation with forgetting
-// A fused report is a hit, a rejected one a miss
+// An accepted report is a hit, a rejected one a miss
 class Scorer
 {
 public:
-    explicit Scorer(double forgetting) : m_lambda(forgetting) {}
+    // defaults from Traits<Scorer>
+    struct Params {
+        double forgetting = Traits<Scorer>::FORGETTING;  // lambda
+    };
+
+    explicit Scorer(const Params& params) : m_lambda(params.forgetting) {}
 
     double hit(uint64_t trackId) { return add(trackId, 1.0, 0.0); }
     double miss(uint64_t trackId) { return add(trackId, 0.0, 1.0); }

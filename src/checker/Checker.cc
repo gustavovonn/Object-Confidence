@@ -14,9 +14,11 @@ std::optional<CheckerReport> Checker::check(const Tracker& tracker, const Object
                                             const TrackEstimate& projection) const
 {
     const double residual = std::hypot(v.x - projection.x, v.y - projection.y);
+
     if (!std::isfinite(residual)) {
         return std::nullopt;
     }
+
     CheckerReport c;
     c.residual = residual;
     c.consistencyFailed = !consistent(tracker, track, v, projection);

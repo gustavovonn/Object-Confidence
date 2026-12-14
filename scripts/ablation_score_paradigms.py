@@ -5,7 +5,7 @@ Usage: [BUILD=build] ablation_score_paradigms.py [ground truth dir] [--variant k
 Default ground truth: the test window (common.default_gt, veremi-test); default variant: kalman-ctra.
 
 Runs eval_detection_veremi.evaluate() with the three modes (each subset made once, replayed per mode), then writes
-results/<dataset>/default-errors/eval-detection-veremi/ablation-score-paradigms-<variant>.md: per mode, the Honest
+results/<dataset>/veremi/eval-detection-veremi/ablation-score-paradigms-<variant>.md: per mode, the Honest
 FPR, the macro F1 (mean of the 8 subsets' F1, all vectors) and the mean over the subsets of the % flagged of the
 faulty vectors per fate.
 """

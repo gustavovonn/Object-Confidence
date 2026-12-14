@@ -112,7 +112,7 @@ if [ -n "$DATA_DIR" ] || [ -d "$SCRIPT_DIR/data" ]; then
 else
     # host: the newest subsets made by scripts/eval_detection_veremi.py
     for d in $(ls -td "$REPO_ROOT"/data/*/subsets/ 2>/dev/null); do
-        for f in "$d"*-default-errors; do
+        for f in "$d"veremi-*; do
             [ -d "$f/receivers" ] && DATASETS="$DATASETS $f"
         done
         [ -n "$DATASETS" ] && break
@@ -121,7 +121,7 @@ fi
 
 subset_of() {
     s="$(basename "$1")"
-    echo "${s%-default-errors}"
+    echo "${s#veremi-}"
 }
 
 if [ -n "$PROFILE" ]; then

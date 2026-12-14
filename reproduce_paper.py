@@ -17,9 +17,9 @@ here, never on the test window, which these scripts refuse:
   V1 build/tuning_ukf                    UKF Q and P0 (include/Traits.h, Traits<KalmanCtraPredictor>):
                                          results/<val>/raw/tuning-ukf.md
   V2 scripts/calibration.py              residual quantiles behind Traits<Checker>::Predictive::MAX_POS_DEV:
-                                         results/<val>/default-errors/calibration.md
+                                         results/<val>/veremi/calibration.md
   V3 scripts/sensitivity.py              frozen bound, retirement time and maxPosDev sweeps:
-                                         results/<val>/default-errors/sensitivity.md
+                                         results/<val>/veremi/sensitivity.md
   The reports do not change the constants: the values chosen from them are fixed in include/Traits.h
   with their reason. Compare the reports with them before reading the test results.
 Test (default CONFIG veremi-test):
@@ -35,9 +35,9 @@ Test (default CONFIG veremi-test):
                                          eval_detection_veremi.py's own run
 Standard condition, everything but step 1's noise levels: the VeReMi Extension sensor errors, R from their jitter
 (scripts/eval_detection_veremi.py STANDARD).
-Outputs: under results/<dataset>/<condition>/ (common.results_dir): <dataset> veremi-test-seed-0, <condition> raw
-(sigma 0), s<sigma> or default-errors; tables across conditions at the dataset's root (verification-kalman.md).
-Every subset replayed is kept, with its receivers/, under data/<dataset>/subsets/<fault>-<condition>/.
+Outputs: under results/<dataset>/<condition>/ (common.results_dir): <dataset> veremi-test-seed-0, <condition> veremi
+or white-noise-s<sigma> (raw for tuning_ukf, on the ground truth); tables across conditions at the dataset's root (verification-kalman.md).
+Every subset replayed is kept, with its receivers/, under data/<dataset>/subsets/ (veremi-<profile>/, white-noise-s<sigma>/).
 """
 import os
 import subprocess
@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))  # the expe
 
 import verification_kalman  # noqa: E402
 from common import (DATA, GENERATOR, PYTHON, ROOT, VALIDATION_CONFIG, build, default_gt, low_priority,  # noqa: E402
-                    condition_of, results_dir, run, validation_gt)
+                    VEREMI, condition_of, results_dir, run, validation_gt)
 
 DETECTION = ["kalman-ctra"]  # variants of step 3
 CELLS = [("windowed-ctra", 0.0), ("kalman-ctra", 0.3)]  # (variant, sigma [m]) cells of verification_kalman.py, step 2
@@ -107,7 +107,7 @@ def validate(build_dir):
     run([PYTHON, ROOT / "scripts" / "calibration.py", gt], stdout=subprocess.DEVNULL)
     print("V3/3 sensitivity", flush=True)
     run([PYTHON, ROOT / "scripts" / "sensitivity.py", gt], stdout=subprocess.DEVNULL)
-    print(f"validation reports: {report}, {results_dir(gt, 'default-errors')}; "
+    print(f"validation reports: {report}, {results_dir(gt, VEREMI)}; "
           "compare them with include/Traits.h", flush=True)
 
 

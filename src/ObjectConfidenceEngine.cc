@@ -33,14 +33,14 @@ std::vector<EngineReport> ObjectConfidenceEngine::onMotionVectors(const std::vec
     m_tracker.clearProjections();
     m_liveTracks = m_tracker.getTracks().size();
 
-    std::vector<EngineReport> out(vectors.size());
+    std::vector<EngineReport> engine_report(vectors.size());
     std::vector<const MotionVector*> plausibleVectors;
     std::vector<std::size_t> plausibleIndex;
     {
         MaybeStage s(m_timer, "1 plausibility");
         for (std::size_t i = 0; i < vectors.size(); ++i) {
             const MotionVector& v = vectors[i];
-            EngineReport& r = out[i];
+            EngineReport& r = engine_report[i];
             r.t = v.t;
             r.receiver = receiver;
             r.author = v.author;
@@ -64,10 +64,10 @@ std::vector<EngineReport> ObjectConfidenceEngine::onMotionVectors(const std::vec
     }
 
     for (std::size_t k = 0; k < plausibleVectors.size(); ++k) {
-        process(*plausibleVectors[k], trackIds[k], out[plausibleIndex[k]]);
+        process(*plausibleVectors[k], trackIds[k], engine_report[plausibleIndex[k]]);
     }
 
-    return out;
+    return engine_report;
 }
 
 /**
@@ -104,7 +104,7 @@ double ObjectConfidenceEngine::combine(const ScorerReport& r) const
  * @brief Pipeline for each single state motion vector: check, associate,
  * update, score
  */
-void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, EngineReport& r)
+void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, EngineReport& engine_report)
 {
     ObjectTrack* track = trackId != 0 ? m_tracker.getObjectTrack(trackId) : nullptr;
     std::optional<CheckerReport> checker;  // set when the track was projected
@@ -136,9 +136,9 @@ void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, Eng
             tracker.stateT = started.t;
             tracker.state = m_tracker.getState(started);
         }
-        r.outcome = Outcome::StartedTrack;
-        r.tracker = tracker;
-        r.scorer = scorer;
+        engine_report.outcome = Outcome::StartedTrack;
+        engine_report.tracker = tracker;
+        engine_report.scorer = scorer;
         return;
     }
 
@@ -146,6 +146,7 @@ void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, Eng
     // a source that lost its track to another object of its message is bound again where it is accepted
     const bool bound = m_tracker.getTrackId(v) == track->id;
     tracker.trackId = track->id;
+
     if (m_params.recordState) {
         tracker.projection = projection;
     }
@@ -153,10 +154,13 @@ void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, Eng
     // If the object passed the checks, update the known track with the measurement
     if (passed) {
         MaybeStage s(m_timer, "4 update");
+    
         tracker.taken = m_tracker.update(*track, v);
+
         if (m_params.recordState && tracker.taken) {
             tracker.nis = m_tracker.getNis(*track);
         }
+
         if (!bound) {
             m_tracker.setBind(v, track->id);
         }
@@ -171,8 +175,9 @@ void ObjectConfidenceEngine::process(const MotionVector& v, TrackId trackId, Eng
         tracker.stateT = track->t;
         tracker.state = m_tracker.getState(*track);
     }
-    r.outcome = passed ? Outcome::Accepted : Outcome::Rejected;
-    r.tracker = tracker;
-    r.checker = checker;
-    r.scorer = scorer;
+
+    engine_report.outcome = passed ? Outcome::Accepted : Outcome::Rejected;
+    engine_report.tracker = tracker;
+    engine_report.checker = checker;
+    engine_report.scorer = scorer;
 }

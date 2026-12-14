@@ -4,7 +4,6 @@ import gzip
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -209,10 +208,10 @@ def build(build_dir, target="replay"):
 
 
 # results/<dataset>/<condition>/<experiment>: the dataset is the generator's run (veremi-test-seed-0), the condition
-# the error model the experiment replays: raw (no error, white noise sigma 0), s<sigma> (white position noise of
-# sigma m) or default-errors (the VeReMi Extension sensor errors, R from their jitter: eval_detection_veremi.STANDARD).
-# Tables across conditions sit at the dataset's root
-DEFAULT_ERRORS = "default-errors"
+# the subsets the experiment replays: veremi (the VeReMi Extension subsets, sensor errors and one profile; R from the
+# sensor errors' jitter: eval_detection_veremi.STANDARD) or white-noise-s<sigma> (Honest with white position noise of
+# sigma m only; s0: no error at all). Tables across conditions sit at the dataset's root
+VEREMI = "veremi"
 
 
 def dataset_name(gt):
@@ -223,12 +222,12 @@ def dataset_name(gt):
 
 
 def dataset_dir(gt):
-    """data/<dataset>/: groundtruth/ and sumo/ (the generator), subsets/<fault>-<condition>/."""
+    """data/<dataset>/: groundtruth/ and sumo/ (the generator), subsets/veremi-<profile>/ and white-noise-s<sigma>/."""
     return DATA / dataset_name(gt)
 
 
 def condition_of(sigma):
-    return "raw" if sigma == 0 else f"s{sigma:g}"
+    return f"white-noise-s{sigma:g}"
 
 
 def results_dir(gt, condition=None):
@@ -236,33 +235,22 @@ def results_dir(gt, condition=None):
     return out / condition if condition else out
 
 
-def subset_dir(gt, fault, condition):
-    """data/<dataset>/subsets/<fault>-<condition>/: the fault (Honest, ConstPos, ...) under the condition's error
-    model, as in results/; the run dir is the replay's input."""
-    return dataset_dir(gt) / "subsets" / f"{fault}-{condition}"
+def inject(gt, *selection):
+    """Runs the generator's inject_profiles.py (config/profile_injection.toml) on ground truth gt for the subsets of
+    selection, into data/<dataset>/subsets/; it also writes their receivers/ and poses/."""
+    config = GENERATOR / "config" / "profile_injection.toml"
+    run(["python3", GENERATOR / "scripts" / "inject_profiles.py", config, gt, dataset_dir(gt) / "subsets", *selection],
+        stdout=subprocess.DEVNULL)
 
 
-def receptions(gt, fault, condition="raw"):
-    """Makes the subset of ground truth gt (the generator's inject_profiles.py, which also writes its receivers/ and
-    poses/); condition raw (no error), s<sigma> (white position noise of sigma m, [white_noise] of its profile_injection.toml)
-    or DEFAULT_ERRORS (the VeReMi Extension sensor errors, its [sensor_errors]). Returns the subset dir, the replay's
-    input."""
-    sensor_errors = condition == DEFAULT_ERRORS
-    sigma = re.fullmatch(r"s([0-9.]+)", condition)
-    target = subset_dir(gt, fault, condition)
-    shutil.rmtree(target, ignore_errors=True)
-    target.mkdir(parents=True)
-    text = (GENERATOR / "config" / "profile_injection.toml").read_text()
-    text = re.sub(r'^input = .*$', f'input = "{gt}"', text, flags=re.M)
-    text = re.sub(r'^output = .*$', f'output = "{target}"', text, flags=re.M)
-    types = "[]" if fault == "Honest" else f'["{fault}"]'
-    text = re.sub(r'^types = \[.*?\]', f'types = {types}', text, flags=re.M | re.S)
-    if not sensor_errors:
-        text = re.sub(r'\[sensor_errors\].*?(?=\n\[)', '', text, flags=re.S)
-    if sigma:
-        text += f"\n[white_noise]\nsigma = {float(sigma.group(1))}\n"
-    faults = target / "faults.toml"
-    faults.write_text(text)
-    quiet = {"stdout": subprocess.DEVNULL}
-    run(["python3", GENERATOR / "scripts" / "inject_profiles.py", faults], **quiet)
-    return target
+def veremi_subset(gt, profile):
+    """Makes the VeReMi subset of profile (Honest, ConstPos, ...); returns its dir, the replay's input."""
+    inject(gt, "--profile", profile)
+    return dataset_dir(gt) / "subsets" / f"veremi-{profile}"
+
+
+def white_noise_subset(gt, sigma):
+    """Makes Honest with white position noise of sigma m only (a sigma of the config's [white_noise]); returns its
+    dir, the replay's input."""
+    inject(gt, "--white-noise", f"{sigma:g}")
+    return dataset_dir(gt) / "subsets" / condition_of(sigma)

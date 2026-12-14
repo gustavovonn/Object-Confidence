@@ -4,7 +4,7 @@ calibration run, as paper 1 calibrated d_max: a high quantile of the residual of
 track.
 
 Usage: [BUILD=build] calibration.py [calibration ground truth dir]
-Default: the validation window (common.validation_gt, veremi-val); the test window is refused (common.calibration_dir). Prints and writes results/<dataset>/default-errors/calibration.md.
+Default: the validation window (common.validation_gt, veremi-val); the test window is refused (common.calibration_dir). Prints and writes results/<dataset>/veremi/calibration.md.
 
 The Honest subset is made in the standard condition of scripts/eval_detection_veremi.py (VeReMi sensor errors,
 --meas-noise VEREMI_JITTER) and replayed with Kalman, object confidence and the predictive check off
@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 import eval_detection_veremi
-from common import (DEFAULT_ERRORS, calibration_dir, dataset_name, engine_constant, receptions, results_dir,
+from common import (VEREMI, calibration_dir, dataset_name, engine_constant, veremi_subset, results_dir,
                     run, setup, stream)
 
 QUANTILES = [99.0 + 0.1 * i for i in range(10)] + [99.95, 99.99, 100.0]
@@ -54,11 +54,11 @@ def main():
     gt = calibration_dir(args)
     if not gt.is_dir():
         sys.exit(f"missing calibration ground truth {gt}: simulate it with the generator (run.sh -c veremi-val)")
-    out = results_dir(gt, DEFAULT_ERRORS)
+    out = results_dir(gt, VEREMI)
     out.mkdir(parents=True, exist_ok=True)
     replay = setup()
 
-    subset, records = receptions(gt, "Honest", DEFAULT_ERRORS), out / "records.csv"
+    subset, records = veremi_subset(gt, "Honest"), out / "records.csv"
     run([replay, subset, records, "--no-predictive", "--state", *eval_detection_veremi.STANDARD],
         stdout=subprocess.DEVNULL)
     rows = residuals(records)

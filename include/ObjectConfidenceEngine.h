@@ -50,7 +50,7 @@ public:
     std::size_t getLiveTracks() const { return m_liveTracks; }
 
 private:
-    void process(const MotionVector& v, TrackId trackId, EngineReport& r);
+    void process(const MotionVector& v, TrackId trackId, EngineReport& engine_report);
     void score(const MotionVector& v, TrackId trackId, bool passed, ScorerReport& r);
     static uint64_t getAuthorKindKey(const MotionVector& v);
     double combine(const ScorerReport& r) const;

@@ -38,13 +38,20 @@ TrackEstimate Tracker::project(const ObjectTrack& track, double t) const
     return e;
 }
 
+/**
+ * @brief Returns the already computed Track projection or computes
+ * for the first time
+ */
 const TrackEstimate& Tracker::getProjection(const ObjectTrack& track, double t) const
 {
     const auto key = std::make_pair(track.id, t);
     auto it = m_projections.find(key);
+
+    // not found, compute the projection and store it
     if (it == m_projections.end()) {
         it = m_projections.emplace(key, project(track, t)).first;
     }
+
     return it->second;
 }
 
@@ -90,6 +97,7 @@ std::vector<TrackId> Tracker::associate(const std::vector<const MotionVector*>& 
     // track. heldBy: track -> vector of this message holding it
     std::map<TrackId, std::size_t> heldBy;
     std::vector<std::size_t> unbound;
+
     for (std::size_t i = 0; i < vectors.size(); ++i) {
         auto b = m_bindings.find(keyOf(*vectors[i]));
         ObjectTrack* track = b != m_bindings.end() ? getObjectTrack(b->second) : nullptr;
@@ -177,7 +185,7 @@ std::vector<TrackId> Tracker::associate(const std::vector<const MotionVector*>& 
 }
 
 // the size of the latest report that carried one: the track's box in the association gate
-static void keepSize(ObjectTrack& track, const MotionVector& v)
+static void registerDimensions(ObjectTrack& track, const MotionVector& v)
 {
     if (v.length > 0.0 && v.width > 0.0) {
         track.length = v.length;
@@ -187,20 +195,25 @@ static void keepSize(ObjectTrack& track, const MotionVector& v)
 
 bool Tracker::update(ObjectTrack& track, const MotionVector& v)
 {
-    keepSize(track, v);  // every report that passed the checks, also one the predictor does not take below
+    registerDimensions(track, v);  // every report that passed the checks, also one the predictor does not take below
+
     // a report without velocity is not taken (the UKF has no position-only measurement), whatever the predictor
     if (!std::isfinite(v.speed)) {
         return false;
     }
+
     // Paradigm choice: a report older than the track state (out of sequence: a CPM object measured before a newer
     // report of the same object was accepted) is checked and scored, but not taken. The predictors do not run
     // backwards, so taking it at the state time would pull the track back by v * |dt|
     if (v.t < track.t) {
         return false;
     }
+
     m_predictor->update(*track.state, v);
+
     track.t = v.t;
     track.lastHasVelocity = true;
+
     return true;
 }
 
@@ -211,7 +224,7 @@ ObjectTrack& Tracker::initiateTrack(const MotionVector& v)
 {
     ObjectTrack track;
     track.id = m_nextId++;  // local ids!
-    keepSize(track, v);
+    registerDimensions(track, v);
     track.t = v.t;
     track.lastHasVelocity = std::isfinite(v.speed);
     track.state = m_predictor->init(v);

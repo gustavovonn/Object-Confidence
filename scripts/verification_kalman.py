@@ -4,19 +4,19 @@
 Usage: [BUILD=build] verification_kalman.py [ground truth dir] [--sigmas 0,0.1,0.3]
 Default ground truth: the test window (common.default_gt, veremi-test).
 
-Per sigma, the Honest subset under white position noise of sigma m (common.receptions: the generator's
-[white_noise], subsets/Honest-<condition>/), replayed by both variants with --meas-noise sigma (the UKF's position R
+Per sigma, Honest under white position noise of sigma m only (common.white_noise_subset: the generator's
+[white_noise], subsets/white-noise-s<sigma>/), replayed by both variants with --meas-noise sigma (the UKF's position R
 follows the injected noise; the variant without the filter ignores it) and --state (track state per vector).
 Runs one process at a time, at the lowest CPU and I/O priority.
 
 Writes, under results/<dataset>/ (common.results_dir):
-  <condition>/verification-kalman/<variant>/records.csv   build/replay, condition raw (sigma 0) or s<sigma>
+  <condition>/verification-kalman/<variant>/records.csv   build/replay, condition white-noise-s<sigma>
   verification-kalman.md   per cell: vectors, % rejected, % flagged (common.counts), at the dataset's root
 """
 import subprocess
 import sys
 
-from common import (ROOT, compress, condition_of, counts, dataset_name, ground_truth_dir, option, receptions, results_dir,
+from common import (ROOT, compress, condition_of, counts, dataset_name, ground_truth_dir, option, white_noise_subset, results_dir,
                     run, setup, stream)
 
 SIGMAS = [0.0, 0.1, 0.3]  # white position noise per axis [m]
@@ -47,7 +47,7 @@ def main():
 
     rows = ["| sigma [m] | variant | vectors | rejected % | flagged % |", "|---|---|---|---|---|"]
     for sigma in sigmas:
-        noisy = receptions(gt, "Honest", condition_of(sigma))
+        noisy = white_noise_subset(gt, sigma)
         for name, flags in VARIANTS:
             cell = cell_dir(gt, name, sigma)
             cell.mkdir(parents=True, exist_ok=True)

@@ -7,19 +7,19 @@ Usage: [BUILD=build] eval_detection_veremi.py [ground truth dir] [--variant kalm
   <modes>  comma-separated, of object, author, author-kind (replay --confidence); default: object
 Default ground truth: the test window (common.default_gt, veremi-test); default variant: kalman-ctra.
 
-Each subset is made (common.receptions) with the generator's sensor errors kept
+Each VeReMi subset is made (common.veremi_subset), with the VeReMi sensor errors
 (VeReMi Extension Sec. IV-B, libs/dataset-generator/scripts/inject_profiles.py), replayed once
 with the variant's flags and --meas-noise VEREMI_JITTER, once for every mode (the replay records the track's, the
 author's and the author and kind's confidence; each mode combines them, common.with_paradigm); the subset stays in
-data/<dataset>/subsets/<fault>-default-errors/. Then each mode's run is scored.
+data/<dataset>/subsets/veremi-<subset>/. Then each mode's run is scored.
 One process at a time, at the lowest CPU and I/O priority.
 
-Writes results/<dataset>/default-errors/eval-detection-veremi/<variant>-<confidence>/ (laid out as a run):
+Writes results/<dataset>/veremi/eval-detection-veremi/<variant>-<confidence>/ (laid out as a run):
   <subset>/records.csv.gz   link to <variant>-records/<subset>/records.csv.gz, the subset's one build/replay
   table.md               detection_table(): F1, FPR, accuracy, precision, recall per subset (common.metrics), over
                          all vectors, CAMs and CPM objects; Honest first, out of the total over the fault subsets
   fate.md                fate_table(): where the faulty vectors go, and the share of each fate flagged
-and results/<dataset>/default-errors/eval-association/<variant>.md: eval_association.table() of the shared replay
+and results/<dataset>/veremi/eval-association/<variant>.md: eval_association.table() of the shared replay
 (purity, mixed tracks, tracks per object, honest rejections), the same for every mode
   roc.md, roc.png        roc_table(): ROC per fault subset over every threshold (all vectors; CAMs, the scope of
                          the speed faults), its AUC, the mean recall at FPR <= 1 % and the operating point
@@ -47,8 +47,8 @@ import eval_association
 import verification_kalman
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
-from common import (DEFAULT_ERRORS, JOBS, RETIRE_AFTER, SUBSETS, THRESHOLD, compress, counts, ground_truth_dir,
-                    load, metrics, open_records, option, receptions, records_path, results_dir, run,
+from common import (VEREMI, JOBS, RETIRE_AFTER, SUBSETS, THRESHOLD, compress, counts, ground_truth_dir,
+                    load, metrics, open_records, option, veremi_subset, records_path, results_dir, run,
                     setup, stream, wait_for_memory)
 
 FLAGS = dict(verification_kalman.VARIANTS)
@@ -64,7 +64,7 @@ STANDARD = ["--meas-noise", f"{VEREMI_JITTER:.4f}"]
 
 
 def out_dir(gt, variant, confidence):
-    return results_dir(gt, DEFAULT_ERRORS) / "eval-detection-veremi" / f"{variant}-{confidence}"
+    return results_dir(gt, VEREMI) / "eval-detection-veremi" / f"{variant}-{confidence}"
 
 
 FATES = ["1 right, rejected", "2 right, accepted", "3 wrong track", "4 ghost track", "dropped"]
@@ -305,7 +305,7 @@ def evaluate(gt, variant, modes):
         (each worker's heavy work is in its own processes: injection, replay)."""
         wait_for_memory()
         print(f"{subset}: start", flush=True)
-        run_dir = receptions(gt, subset, DEFAULT_ERRORS)
+        run_dir = veremi_subset(gt, subset)
         # one replay serves every mode: the modes differ only in how the recorded confidences combine
         shared = out_dir(gt, variant, "records") / subset
         shared.mkdir(parents=True, exist_ok=True)
@@ -333,7 +333,7 @@ def evaluate(gt, variant, modes):
 
 def write_association(gt, variant):
     """Association quality of the shared replay: the modes share the tracks, so it is written once."""
-    out = results_dir(gt, DEFAULT_ERRORS) / "eval-association" / f"{variant}.md"
+    out = results_dir(gt, VEREMI) / "eval-association" / f"{variant}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(eval_association.table(out_dir(gt, variant, "records")))
 

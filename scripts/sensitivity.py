@@ -5,7 +5,7 @@ retirement time and the predictive check bound, each swept around its default wi
 Usage: [BUILD=build] sensitivity.py [ground truth dir]
 Default ground truth: the validation window (common.validation_gt, veremi-val); the test window is refused: the
 parameters are chosen here, then fixed for the test window.
-Prints each row as it is scored and writes results/<dataset>/default-errors/sensitivity.md.
+Prints each row as it is scored and writes results/<dataset>/veremi/sensitivity.md.
 
 The Honest subset is made once, in the standard condition of scripts/eval_detection_veremi.py (VeReMi sensor errors,
 --meas-noise VEREMI_JITTER), and replayed per value, Kalman, object confidence:
@@ -26,7 +26,7 @@ import sys
 
 import eval_association
 import eval_detection_veremi
-from common import (DEFAULT_ERRORS, THRESHOLD, calibration_dir, counts, dataset_name, load, metrics, receptions,
+from common import (VEREMI, THRESHOLD, calibration_dir, counts, dataset_name, load, metrics, veremi_subset,
                     results_dir, run, setup)
 
 FROZEN = [0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.75, 1.0]
@@ -75,11 +75,11 @@ def main():
     if len(sys.argv) > 2:
         sys.exit(__doc__)
     gt = calibration_dir(sys.argv[1:])
-    out = results_dir(gt, DEFAULT_ERRORS)
+    out = results_dir(gt, VEREMI)
     out.mkdir(parents=True, exist_ok=True)
     replay = setup()
 
-    subset = receptions(gt, "Honest", DEFAULT_ERRORS)
+    subset = veremi_subset(gt, "Honest")
     lines = [f"# Parameter sensitivity: {dataset_name(gt)}, Honest, VeReMi sensor errors, Kalman, object confidence", "",
              f"FPR: honest vectors flagged (confidence < {THRESHOLD}).", ""]
     for title, flag, values, row, header in SWEEPS:

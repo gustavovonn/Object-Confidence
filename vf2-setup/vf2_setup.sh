@@ -22,7 +22,7 @@ CONFIG_DIR="$SCRIPT_DIR/config"                   # prebuilt kernel Image + devi
 BUSYBOX_DIR="$SCRIPT_DIR/busybox"
 INSTALL_DIR="$BUSYBOX_DIR/_install"
 BUILD_RISCV_DIR="$REPO_ROOT/build-riscv"
-RECEPTIONS_DIR=""                                 # data/<dataset>/subsets, with <fault>-default-errors/receivers/ (scripts/eval_detection_veremi.py)
+RECEPTIONS_DIR=""                                 # data/<dataset>/subsets, with veremi-<profile>/receivers/ (scripts/eval_detection_veremi.py)
 DATA_RECEIVERS="${DATA_RECEIVERS:-10}"            # whole receivers staged per subset, lowest ids first, 0: all
 BENCH_DATA=""                                     # one prepared run dir instead (scripts/select_receivers.py)
 INITRAMFS_CPIO="$SCRIPT_DIR/initramfs.cpio"
@@ -117,17 +117,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Newest data/<dataset>/subsets/ holding <fault>-default-errors/receivers/ (standard condition: VeReMi sensor errors)
+# Newest data/<dataset>/subsets/ holding veremi-<profile>/receivers/ (standard condition: VeReMi sensor errors)
 newest_results() {
     for d in $(ls -td "$REPO_ROOT"/data/*/subsets/ 2>/dev/null); do
-        if ls -d "$d"*-default-errors/receivers >/dev/null 2>&1; then
+        if ls -d "$d"veremi-*/receivers >/dev/null 2>&1; then
             echo "${d%/}"
             return
         fi
     done
 }
 subset_runs() {
-    for d in "$RECEPTIONS_DIR"/*-default-errors; do
+    for d in "$RECEPTIONS_DIR"/veremi-*; do
         [ -d "$d/receivers" ] && echo "$d"
     done
 }
@@ -229,7 +229,7 @@ prepare_project_data() {
         echo "[*] [Module 4/6] Benchmark run dir: $BENCH_DATA (chosen receivers)"
         return
     fi
-    echo "[*] [Module 4/6] Verifying benchmark subsets ($RECEPTIONS_DIR/*-default-errors/receivers/)..."
+    echo "[*] [Module 4/6] Verifying benchmark subsets ($RECEPTIONS_DIR/veremi-*/receivers/)..."
 
     # The subsets are made by scripts/eval_detection_veremi.py (the generator's inject_profiles.py); make them when missing
     COUNT=$(subset_runs | wc -l)
@@ -273,7 +273,7 @@ stage_and_package() {
     else
     for d in $(subset_runs); do
         subset="$(basename "$d")"
-        stage_run "$d" "bench/data/${subset%-default-errors}" "$DATA_RECEIVERS"
+        stage_run "$d" "bench/data/${subset#veremi-}" "$DATA_RECEIVERS"
     done
     fi
     echo "[+] Staged $(ls -d bench/data/*/ 2>/dev/null | wc -l) run dir(s) into /bench/data/ ($(du -sh bench/data | cut -f1))"

@@ -57,6 +57,7 @@ TrackEstimate WindowedCtraPredictor::project(const TrackState& state, double dt)
     e.y = next.lat;
     e.speed = next.speed;
     e.yaw = compassToEnuYaw(next.heading * GeographicLib::Math::degree());
+
     return e;
 }
 

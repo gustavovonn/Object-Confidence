@@ -38,7 +38,7 @@
 
 namespace {
 
-constexpr double POSE_INTERVAL = 0.1;     // [s] vehicle_pose poseInterval (= SUMO step)
+double poseInterval = 0.1;               // [s] vehicle_pose interval, the run's SUMO step (load(): metadata sumoStep)
 constexpr int MAX_STEPS = 10;             // Δ up to 1.0 s: CPM objects are included at least every 1 s
 constexpr int MARGIN = 5;                 // poses skipped at each end of a vehicle (0.5 s): insertion, removal
 constexpr double MAX_YAW_RATE = 1.5;      // [rad/s] above: heading jump of a SUMO junction internal lane
@@ -333,7 +333,7 @@ void flagSteps(Station& s)
         const Pose& q = s.poses[k + 1];
         const double dt = q.t - p.t;
         const double moved = std::hypot(q.x - p.x, q.y - p.y) / dt;
-        s.contiguous[k] = std::fabs(dt - POSE_INTERVAL) < 1e-3
+        s.contiguous[k] = std::fabs(dt - poseInterval) < 1e-3
                           && std::fabs(moved - 0.5 * (p.v + q.v)) <= MAX_SPEED_MISMATCH;
         s.smooth[k] = s.contiguous[k] && std::fabs(Angles::wrapPi(q.yaw - p.yaw)) / dt <= MAX_YAW_RATE;
     }
@@ -343,6 +343,7 @@ bool load(const std::string& dir, Stations& stations)
 {
     try {
         const reader::RunMetadata run(dir);
+        poseInterval = run.getSumoStep();
         readPoses(run, stations);
         readReports(run, stations);
     } catch (const std::exception& e) {
@@ -439,7 +440,7 @@ IntervalShares intervalShares(const Stations& stations, std::size_t& beyond)
     beyond = 0;
     for (const auto& [id, s] : stations) {
         for (std::size_t i = 1; i < s.reports.size(); ++i) {
-            const long m = std::lround((s.reports[i] - s.reports[i - 1]) / POSE_INTERVAL);
+            const long m = std::lround((s.reports[i] - s.reports[i - 1]) / poseInterval);
             if (m < 1) {
                 continue;
             }
@@ -781,7 +782,7 @@ void writeIntervalTable(std::FILE* md, const IntervalShares& share)
 {
     std::fprintf(md, "| Δ [s] |");
     for (int m = 1; m <= MAX_STEPS; ++m) {
-        std::fprintf(md, " %.1f |", m * POSE_INTERVAL);
+        std::fprintf(md, " %.1f |", m * poseInterval);
     }
     std::fprintf(md, "\n|---|");
     for (int m = 1; m <= MAX_STEPS; ++m) {
@@ -800,7 +801,7 @@ void writeData(std::FILE* md, const StepCounts& steps, const IntervalShares& sha
                  steps.steps, steps.notContiguous, MAX_SPEED_MISMATCH, steps.notSmooth, MAX_YAW_RATE, MARGIN);
     std::fprintf(md, "\nOperational Δ (intervals between reports of a station, any source; %zu beyond %.1f s "
                      "left out):\n\n",
-                 beyond, MAX_STEPS * POSE_INTERVAL);
+                 beyond, MAX_STEPS * poseInterval);
     writeIntervalTable(md, share);
 }
 
@@ -822,7 +823,7 @@ void writeProcessNoise(std::FILE* md, const QResult& q)
     std::fprintf(md, "\nPer Δ (smooth steps):\n\n| Δ [s] | n | σ_jerk | σ_yawdd |\n|---|---|---|---|\n");
     for (int m = 1; m <= MAX_STEPS; ++m) {
         const Fit f = fitQ(q.samples, true, m);
-        std::fprintf(md, "| %.1f | %zu | %.3f | %.3f |\n", m * POSE_INTERVAL, f.n, f.stdJerk, f.stdYawdd);
+        std::fprintf(md, "| %.1f | %zu | %.3f | %.3f |\n", m * poseInterval, f.n, f.stdJerk, f.stdYawdd);
     }
 
     std::fprintf(md, "\nConsistency at the adopted σ, exact `Predict` covariance (normalised variance, target 1; "

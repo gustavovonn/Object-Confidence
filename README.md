@@ -24,28 +24,29 @@ The ground truth comes from `libs/dataset-generator` (VeReMi Extension network a
 | Step | Script | Output |
 |---|---|---|
 | V1 | `tuning_ukf` | UKF Q and P0: `<val>/raw/tuning-ukf.md` |
-| V2 | `calibration.py` | predictive bound quantiles: `<val>/default-errors/calibration.md` |
-| V3 | `sensitivity.py` | frozen, retire and maxPosDev sweeps: `<val>/default-errors/sensitivity.md` |
+| V2 | `calibration_predictive_check.py` | predictive bound quantiles: `<val>/veremi/calibration.md` |
+| V3 | `sensitivity.py` | frozen, retire and maxPosDev sweeps: `<val>/veremi/sensitivity.md` |
 | 1 | `verification_kalman.py` | Kalman vs OLS-CTRA per position noise: `<test>/verification-kalman.md`, records in `<test>/<condition>/verification-kalman/<variant>/` |
 | 2 | `eval_association.py` | association quality: `<test>/<condition>/eval-association/<variant>.md` |
-| 3 | `ablation_score_paradigms.py` | detection and ROC on Honest and the 8 faults, per paradigm: `<test>/default-errors/eval-detection-veremi/` |
+| 3 | `ablation_score_paradigms.py` | detection and ROC on Honest and the 8 faults, per paradigm: `<test>/veremi/eval-detection-veremi/` |
 
 The calibration only writes reports; the values are fixed in `include/Traits.h`. Calibration
 scripts refuse the test window. `SKIP_VALIDATION=1` skips V1–V3; `JOBS=N` sets the parallel workers (default 3).
 Each script's docstring has its details.
 
 Inputs live in `data/<dataset>/` (git-ignored): `groundtruth/` and `sumo/` (the generator),
-`subsets/<fault>-<condition>/` (the injected subset); every run dir also holds its per-vehicle `receivers/` and
+`subsets/veremi-<profile>/` and `subsets/white-noise-s<σ>/` (the injected subsets); every run dir also holds its per-vehicle `receivers/` and
 `poses/` (the generator's `derive_tables.py`), which the replay reads. `results/` keeps only conclusions, as
 `results/<dataset>/<condition>/<experiment>/`: `<dataset>` the generator's run (`veremi-test-seed-0`,
-`veremi-val-seed-0`), `<condition>` the error model replayed (`raw`: none, white noise σ = 0; `s0.1`, `s0.3`: white
-position noise of σ m; `default-errors`: the VeReMi Extension sensor errors). Tables across conditions sit at the
+`veremi-val-seed-0`), `<condition>` the subsets replayed (`veremi`: the VeReMi Extension subsets, sensor errors and one profile;
+`white-noise-s0`, `-s0.1`, `-s0.3`: Honest with white position noise of σ m only; `raw`: the ground truth, for
+`tuning_ukf`). Tables across conditions sit at the
 dataset's root; run logs in `results/logs/`.
 
 ## Cost on the VisionFive 2
 
 ```sh
-S=data/veremi-test-seed-0/subsets/Honest-default-errors
+S=data/veremi-test-seed-0/subsets/veremi-Honest
 build/replay $S /dev/null --latency-out latency.csv   # neighbourhood per receiver
 scripts/select_receivers.py $S latency.csv $S-bench --receivers 20   # run dir of the chosen receivers
 ./vf2-setup/vf2_setup.sh --data $S-bench   # cross-compiles, builds the initramfs, netboots

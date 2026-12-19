@@ -2,8 +2,6 @@
 
 #include "CtraKinematics.h"
 
-#include <GeographicLib/Math.hpp>
-
 #include <algorithm>
 #include <cmath>
 
@@ -38,15 +36,12 @@ void PontualCtraPredictor::update(TrackState& state, const MotionVector& v) cons
 TrackEstimate PontualCtraPredictor::project(const TrackState& state, double dt) const
 {
     const State& s = static_cast<const State&>(state);
-    KinematicState start;
-    start.speed = s.speed;
-    start.heading = s.heading / GeographicLib::Math::degree();
-    const LocalDisplacement step = integrateCtra(start, s.accel, s.yawRate, std::max(0.0, dt));
+    const LocalDisplacement step = integrateCtra(s.speed, s.heading, s.accel, s.yawRate, std::max(0.0, dt));
     TrackEstimate e;
     e.x = s.x + step.dx;
     e.y = s.y + step.dy;
     e.speed = step.speed;
-    e.yaw = compassToEnuYaw(step.heading * GeographicLib::Math::degree());
+    e.yaw = compassToEnuYaw(step.heading);
     return e;
 }
 

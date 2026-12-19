@@ -2,7 +2,7 @@
 #define ENGINE_REPORT_H_
 
 #include "MotionVector.h"
-#include "tracker/ObjectTrack.h"
+#include "tracker/Tracker.h"
 #include "tracker/Predictor.h"
 
 #include <cmath>

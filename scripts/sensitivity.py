@@ -16,7 +16,7 @@ The Honest subset is made once, in the standard condition of scripts/eval_detect
   retire   replay --retire-after S (default Traits<Tracker>::RETIRE_AFTER): association quality (eval_association.py,
            with the same RETIRE_AFTER, so its k replay retires tracks like the engine did).
   maxPosDev  replay --max-pos-dev D (default Traits<Checker>::Predictive::MAX_POS_DEV, calibrated by
-           scripts/calibration.py): FPR as for frozen, and the honest vectors the predictive check rejected.
+           scripts/calibration_predictive_check.py): FPR as for frozen, and the honest vectors the predictive check rejected.
            Honest only: the false-positive side of the bound; what a tighter bound gains in detection is in the
            fault subsets.
 One process at a time, at the lowest CPU and I/O priority; each value's records are deleted once scored.

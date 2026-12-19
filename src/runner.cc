@@ -14,7 +14,7 @@
 //   --dataset       name in those rows; default: the run dir's name
 //   --retire-after  track retirement [s]; default Traits<Tracker>::RETIRE_AFTER
 //   --max-pos-dev   predictive check bound [m]; default Traits<Checker>::Predictive::MAX_POS_DEV
-//                   (scripts/calibration.py)
+//                   (scripts/calibration_predictive_check.py)
 //   --frozen-scale  frozen position below K * v_avg * dt; default Traits<Checker>::Consistency::Frozen::SCALE
 //   --predictor P   kalman-ctra (default), windowed-ctra or pontual-ctra: how the tracks are kept and
 //                   projected

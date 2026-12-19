@@ -1,10 +1,8 @@
 #include "tracker/WindowedCtraPredictor.h"
 
-#include "MotionModels.h"
+#include "CtraKinematics.h"
+#include "KinematicRegression.h"
 
-#include <GeographicLib/Math.hpp>
-
-#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -17,12 +15,9 @@ void append(WindowedCtraPredictor::State& s, const MotionVector& v)
         // positions only so far: the window starts at the first report with a velocity
         s.history.clear();
     }
-    KinematicState k;
-    k.lon = v.x;
-    k.lat = v.y;
+    MotionVector k = v;
     k.speed = velocity ? v.speed : 0.0;
-    k.heading = velocity ? v.heading / GeographicLib::Math::degree() : 0.0;
-    k.time = v.t;
+    k.heading = velocity ? v.heading : 0.0;
     s.history.push_back(k);
     while (s.history.size() > Traits<WindowedCtraPredictor>::HISTORY_WINDOW) {
         s.history.pop_front();
@@ -48,26 +43,40 @@ void WindowedCtraPredictor::update(TrackState& state, const MotionVector& v) con
 // history-aware CTRA from the latest accepted report (OLS-smoothed acceleration and yaw rate over the window)
 TrackEstimate WindowedCtraPredictor::project(const TrackState& state, double dt) const
 {
-    const std::deque<KinematicState>& history = static_cast<const State&>(state).history;
-    const KinematicState& last = history.back();
-    PredictedState next{last.lat, last.lon, last.speed, last.heading};  // dt 0: the report itself
-    CartesianHistoryAwareCtraModel().predict(history, last, next, std::max(0.0, dt));
+    const std::deque<MotionVector>& history = static_cast<const State&>(state).history;
+    const MotionVector& last = history.back();
+
+    // dt 0: the report itself
     TrackEstimate e;
-    e.x = next.lon;
-    e.y = next.lat;
-    e.speed = next.speed;
-    e.yaw = compassToEnuYaw(next.heading * GeographicLib::Math::degree());
+    e.x = last.x;
+    e.y = last.y;
+    e.speed = last.speed;
+    double heading = last.heading;
+
+    if (dt > 0.0) {
+        // acceleration and yaw rate fitted over the window (paper Eq. 1 and 2; 0 below 3 reports), then the CTRA step
+        double a_hat = 0.0;
+        double w_hat = 0.0;
+        KinematicRegression::fitOLS(history, 0.0, 0.0, a_hat, w_hat);
+
+        const LocalDisplacement step = integrateCtra(last.speed, last.heading, a_hat, w_hat, dt);
+        e.x += step.dx;
+        e.y += step.dy;
+        e.speed = step.speed;
+        heading = step.heading;
+    }
+    e.yaw = compassToEnuYaw(heading);
 
     return e;
 }
 
 TrackEstimate WindowedCtraPredictor::getState(const TrackState& state) const
 {
-    const KinematicState& last = static_cast<const State&>(state).history.back();
+    const MotionVector& last = static_cast<const State&>(state).history.back();
     TrackEstimate e;
-    e.x = last.lon;
-    e.y = last.lat;
+    e.x = last.x;
+    e.y = last.y;
     e.speed = last.speed;
-    e.yaw = Angles::wrapPi(Angles::compassToCartesianDeg(last.heading) * GeographicLib::Math::degree());
+    e.yaw = compassToEnuYaw(last.heading);
     return e;
 }

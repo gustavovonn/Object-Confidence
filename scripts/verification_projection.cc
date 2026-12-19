@@ -34,7 +34,6 @@ namespace {
 
 constexpr double THRESHOLD = 1.0;  // [m]
 constexpr double PERCENTILES[] = {0.5, 0.9, 0.99, 0.998, 0.9985, 0.999, 0.9995, 0.9999};
-constexpr double SUMO_STEP = 0.1;  // SUMO step of the dataset [s] (VeReMi, --step-length in omnetpp.ini)
 
 // ================================================================================================
 // Ground truth
@@ -97,6 +96,7 @@ struct StateReport {
 bool getParallelGtVector(const VehiclesGt& truth,
                 const StateReport& report,
                 const GeographicLib::LocalCartesian& plane,
+                double sumoStep,
                 MotionVector& out)
 {
     const auto found = truth.find(report.station);
@@ -108,13 +108,13 @@ bool getParallelGtVector(const VehiclesGt& truth,
 
 
     // Corresponding pose at the report sendTime
-    const double step = std::floor(report.sendTime / SUMO_STEP + 1e-9) * SUMO_STEP;
+    const double step = std::floor(report.sendTime / sumoStep + 1e-9) * sumoStep;
 
     auto first = std::lower_bound(poses.begin(), poses.end(), step,
                                   [](const reader::Pose& p, double t) { return p.time < t; });
 
     // no pose in that step (e.g. its first step after insertion): a later pose is another state
-    if (first == poses.end() || first->time >= step + SUMO_STEP - 1e-9) {
+    if (first == poses.end() || first->time >= step + sumoStep - 1e-9) {
         return false;
     }
     const reader::Pose& pose = *first;
@@ -175,10 +175,12 @@ int main(int argc, char** argv)
     VehiclesGt truth;
 
     std::unique_ptr<GeographicLib::LocalCartesian> planeOfRun;
+    double sumoStep = 0.0;  // [s] the run's SUMO step (metadata sumoStep)
 
     try {
         const reader::RunMetadata run(argv[1]);
         planeOfRun = std::make_unique<GeographicLib::LocalCartesian>(run.getLocalPlane());
+        sumoStep = run.getSumoStep();
         parseVehiclesGt(run, truth);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
@@ -240,7 +242,7 @@ int main(int argc, char** argv)
 
             MotionVector parallel_gt_vector;
 
-            if (!getParallelGtVector(truth, engine_previous_state->second, plane, parallel_gt_vector)) {
+            if (!getParallelGtVector(truth, engine_previous_state->second, plane, sumoStep, parallel_gt_vector)) {
                 ++noTruth;
             } else {
 

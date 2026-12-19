@@ -16,7 +16,7 @@ Validation (veremi-val; skipped with SKIP_VALIDATION=1). Every parameter of the 
 here, never on the test window, which these scripts refuse:
   V1 build/tuning_ukf                    UKF Q and P0 (include/Traits.h, Traits<KalmanCtraPredictor>):
                                          results/<val>/raw/tuning-ukf.md
-  V2 scripts/calibration.py              residual quantiles behind Traits<Checker>::Predictive::MAX_POS_DEV:
+  V2 scripts/calibration_predictive_check.py residual quantiles behind Traits<Checker>::Predictive::MAX_POS_DEV:
                                          results/<val>/veremi/calibration.md
   V3 scripts/sensitivity.py              frozen bound, retirement time and maxPosDev sweeps:
                                          results/<val>/veremi/sensitivity.md
@@ -104,7 +104,7 @@ def validate(build_dir):
     print("V1/3 UKF calibration (tuning_ukf)", flush=True)
     run([build_dir / "tuning_ukf", gt, report], stdout=subprocess.DEVNULL)
     print("V2/3 calibration", flush=True)
-    run([PYTHON, ROOT / "scripts" / "calibration.py", gt], stdout=subprocess.DEVNULL)
+    run([PYTHON, ROOT / "scripts" / "calibration_predictive_check.py", gt], stdout=subprocess.DEVNULL)
     print("V3/3 sensitivity", flush=True)
     run([PYTHON, ROOT / "scripts" / "sensitivity.py", gt], stdout=subprocess.DEVNULL)
     print(f"validation reports: {report}, {results_dir(gt, VEREMI)}; "

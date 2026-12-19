@@ -5,13 +5,10 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "libs" / "dataset-generator"
-sys.path.insert(0, str(GENERATOR / "scripts"))
-from sumo_clock import sumo_clock  # noqa: E402,F401  the generator's SUMO clock of a run or subset
 # Data, outside the submodules (which a re-clone would wipe) and apart from results/: the generator's ground truth and
 # SUMO logs (its container mounts this as its data/, run.sh DATA_DIR) and the fault-injected
 # subsets, each run with its per-vehicle files (the replay's input). results/ holds only what the experiments conclude
@@ -19,11 +16,6 @@ DATA = ROOT / "data"
 PYTHON = ROOT / ".venv" / "bin" / "python"  # eval_detection_veremi.py needs matplotlib (requirements.txt)
 SUBSETS = ["Honest", "ConstPos", "ConstPosOffset", "RandomPos", "RandomPosOffset",
            "ConstSpeed", "ConstSpeedOffset", "RandomSpeed", "RandomSpeedOffset"]  # the fault-free baseline first
-
-# The generator's SUMO clock: vehicle_pose every STEP; the state recorded at dataset time t is the latest SUMO step
-# at or before it, t0 + floor(t / STEP) * STEP, t0 the SUMO time of dataset time 0 (sumo_clock)
-STEP = 0.1  # SUMO step and vehicle_pose interval (generator poseInterval) [s]
-
 
 def engine_constant(name):
     """A constexpr double of include/Traits.h by its unique name (RETIRE_AFTER, MAX_POS_DEV), so the scripts follow

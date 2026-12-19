@@ -38,9 +38,6 @@ public:
     // Vectors of one received message, in any container
     std::vector<EngineReport> onMotionVectors(const std::vector<MotionVector>& vectors, uint64_t receiver, double now);
 
-    const Tracker& getTracker() const { return m_tracker; }
-    const Checker& getChecker() const { return m_checker; }
-    const Scorer& getScorer() const { return m_scorer; }
     const Params& getParams() const { return m_params; }
 
     // Per-stage timing; null disables it

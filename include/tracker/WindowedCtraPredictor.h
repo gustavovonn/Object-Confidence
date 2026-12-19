@@ -1,7 +1,7 @@
 #ifndef WINDOWED_CTRA_PREDICTOR_H_
 #define WINDOWED_CTRA_PREDICTOR_H_
 
-#include "MotionTypes.h"
+#include "MotionVector.h"
 #include "tracker/Predictor.h"
 
 #include <deque>
@@ -12,9 +12,9 @@ class WindowedCtraPredictor : public Predictor
 {
 public:
     // the OLS window: the latest Traits<WindowedCtraPredictor>::HISTORY_WINDOW reports, from the first one with a
-    // velocity
+    // velocity; speed and heading 0 in a report without one
     struct State : TrackState {
-        std::deque<KinematicState> history;
+        std::deque<MotionVector> history;
         bool hasVelocity = false;  // a report in the window carried a velocity
     };
 

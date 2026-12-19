@@ -3,7 +3,7 @@
 calibration run, as paper 1 calibrated d_max: a high quantile of the residual of honest reports to the projected
 track.
 
-Usage: [BUILD=build] calibration.py [calibration ground truth dir]
+Usage: [BUILD=build] calibration_predictive_check.py [calibration ground truth dir]
 Default: the validation window (common.validation_gt, veremi-val); the test window is refused (common.calibration_dir). Prints and writes results/<dataset>/veremi/calibration.md.
 
 The Honest subset is made in the standard condition of scripts/eval_detection_veremi.py (VeReMi sensor errors,

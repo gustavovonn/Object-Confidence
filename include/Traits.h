@@ -91,7 +91,7 @@ struct Traits<Checker> {
 
     // position residual to the track projected to the report time
     struct Predictive {
-        // largest residual [m], static d_max_0 of paper 1; @see scripts/calibration.py
+        // largest residual [m], static d_max_0 of paper 1; @see scripts/calibration_predictive_check.py
         static constexpr double MAX_POS_DEV = 4.3506;
     };
 };
